@@ -1,0 +1,24 @@
+---
+class: standard
+created: 2026-10-21T04:27:06Z
+id: 31
+priority: medium
+status: backlog
+tags:
+- test
+- gap
+- executor
+- grammar
+title: Die Aufloesung der Image-Grammatik wird nur ausserhalb von prove -lr t/ geprueft
+updated: 2026-10-21T04:27:06Z
+---
+
+Befund vom Hub (2026-10-21).
+
+**Was fehlt.** `resolve_image` in `bin/simpici-executor` (Zeile 40) bildet die Bild-Grammatik auf Registry-Pfade ab: die Aliasse `linux`, `perl`, `node`, `python` werden zu `docker.io/library/<alias>:latest`, `application+dingens+13` zu `docker.io/application/dingens:13`, `ghcr.io+application+dingens+13` zu `ghcr.io/application/dingens:13`. Diese Abbildung wird nur in `t/action-runner.sh` behauptet — dort steht der erwartete Plan mit den aufgelösten Adressen. `t/action-runner.sh` ist kein `.t`-File: `prove -lr t/` führt es nicht aus, nur der CI-Job `.cicd/perl+5.40+test.unit.sh` ruft es auf. In keinem `t/*.t` steht eine aufgelöste Image-Adresse (`grep -rn 'docker\.io\|ghcr\.io' t/*.t` liefert nichts). `t/80-executor.t` prüft Phasenreihenfolge, Secret-Scope, Provider-Vorrang und die Workspace-Montage, aber nicht die Auflösung.
+
+**Warum es jetzt zählt.** `prove -lr t/` ist der im Projekt dokumentierte Entwicklungskommando (CLAUDE.md, Skill `simpici-core`). Eine Änderung an `resolve_image` — ein verlorenes `docker.io/library/`, ein wanderndes Registry-Präfix, ein veränderter Alias-Zielpfad — lässt diese Suite grün. Die Auflösung ist genau der Teil des Vertrags, den ein Aufrufer sieht: `docs/executor.md` beschreibt sie im Abschnitt „Job files, images and phases", die Job-Grammatik `<image>+<phase>[.<job>].sh` ist im Skill und in `docs/cookbook.md` festgeschrieben.
+
+**Gewünscht.** Eine Prüfung, die im Perl-Testlauf läuft: entweder ein `t/86-image-grammar.t`, das den Executor im Plan-only-Modus (`SIMPICI_PLAN_ONLY=true`) mit Fixtures laufen lässt und die aufgelösten Image-Adressen behauptet, oder eine Umstellung von `t/action-runner.sh` in ein `.t` mit denselben Fixtures. Der CI-Job darf dabei unverändert bleiben.
+
+**Fertig, wenn** `grep -rn 'docker\.io' t/*.t` mindestens einen Treffer liefert und `prove -lr t/` bei einer geänderten Auflösung rot wird.
