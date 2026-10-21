@@ -1,0 +1,23 @@
+---
+class: standard
+created: 2026-10-21T04:27:10Z
+id: 32
+priority: medium
+status: backlog
+tags:
+- docs
+- claude
+- skills
+title: CLAUDE.md beschreibt die geteilten Skills noch als Hardlinks von manage-skills
+updated: 2026-10-21T04:27:10Z
+---
+
+Befund vom Hub (2026-10-21).
+
+**Was fehlt.** `CLAUDE.md` sagt: „Shared Getty Perl and Git skills under `.claude/skills/` are hardlinked by `manage-skills`. Before editing a linked skill, load `manage-skills` and preserve its inode; never use an atomic-save editor or replace hardlinks with copies." Das trifft nicht mehr zu. Die geteilten Skills kommen aus skilletor: `.claude/skilletor.json` nennt die Quellen `getty` (Getty/skills) und `karr` (Getty/karr), dazu liegt `.claude/skilletor.lock.json` im Projekt. Jeder installierte Skill hat eine eigene `.gitignore` mit `*`, und im Repo ist nur `simpici-core` versioniert (`git ls-files .claude/skills` → `simpici-core/SKILL.md`). Von Hardlinks ist nichts zu sehen, und ein `manage-skills` gibt es im Projekt nicht.
+
+**Warum es jetzt zählt.** Der Absatz steht dort, wo ein Agent ihn liest, bevor er einen Skill anfasst. Er beschreibt einen Mechanismus, den es nicht mehr gibt, und schickt auf eine falsche Fährte: wer ihm folgt, sucht nach einem Werkzeug, das es im Projekt nicht gibt. Richtig ist der skilletor-Weg — die geteilten Skills in Getty/skills bzw. Getty/karr ändern, `simpici-core` in diesem Repo —, denn eine Änderung an `.claude/skills/<name>/SKILL.md` wird beim nächsten `skilletor sync` überschrieben.
+
+**Gewünscht.** Den Absatz durch den tatsächlichen Mechanismus ersetzen: skilletor als Quelle der geteilten Skills, `simpici-core` als repo-eigener Skill, Änderungen an der Quelle statt an der installierten Kopie. Falls `manage-skills` noch eine Rolle spielt, ist diese zu benennen.
+
+**Fertig, wenn** `CLAUDE.md` keine Aussage über Hardlinks mehr enthält und der Absatz mit `.claude/skilletor.json` und `.claude/skilletor.lock.json` übereinstimmt.
