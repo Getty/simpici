@@ -1,0 +1,36 @@
+---
+class: standard
+created: 2026-10-21T04:27:01Z
+id: 30
+priority: high
+status: backlog
+tags:
+- ci
+- forgejo
+- executor
+title: Die eigene Forgejo-CI bricht in der Build-Phase ab und erreicht die Test-Phase
+  nie
+updated: 2026-10-21T04:27:01Z
+---
+
+Befund vom Hub (2026-10-21).
+
+**Was fehlt.** Die eigene Forgejo-Workflow `.forgejo/workflows/ci.yml` ruft `uses: ./action` ohne ein `env:`-Block. Der Executor entdeckt dabei die drei eigenen Jobs des Repos; der Plan (nachgestellt mit `SIMPICI_PLAN_ONLY=true CICD_WORKSPACE=$PWD bash bin/simpici-executor`) lautet:
+
+```
+20	build	docker.io/library/docker:27	image	docker+27+build.image.sh
+30	test	docker.io/library/perl:5.40	unit	perl+5.40+test.unit.sh
+50	publish	docker.io/library/docker:27	image	docker+27+publish.image.sh
+```
+
+Der Build-Job braucht `CICD_IMAGE_REPOSITORY`. Ohne die Variable bricht er unter `set -eu` ab: `.cicd/docker+27+build.image.sh: 3: CICD_IMAGE_REPOSITORY: parameter not set` (Exit 1). Der Executor beendet sich nach der fehlgeschlagenen Phase (`SimpiCI: phase build failed; later phases will not start`, Exit 1) — die Test-Phase startet nie. Die Unit-Tests laufen in der Forgejo-CI also nie, und der Lauf endet rot.
+
+**Warum es jetzt zählt.** Die Forgejo-Workflow ist der einzige CI-Lauf, der das Repo gegen die eigene src.ci-Instanz fährt; gerade dort fällt der verifizierende Weg aus. `deploy/README.md` (Abschnitt „Forgejo Actions") benennt die Lücke bereits: „The project's own `.forgejo/workflows/ci.yml` does not currently set this build target and is therefore incomplete for the current SimpiCI-specific jobs."
+
+**Gewünscht.** Einer von zwei Wegen:
+- die Workflow setzt das Build-Ziel (`CICD_IMAGE_REPOSITORY`, im deploy/README-Beispiel `local/example`) und `CICD_PUBLISH_IMAGE: "false"`; oder
+- der Build-Job überspringt sich ohne Build-Ziel mit Exit 78 statt hart abzubrechen, damit die Test-Phase auch ohne Image-Build läuft.
+
+Der Publish-Job überspringt sich bereits so (Exit 78 ohne Credentials). Der Build-Job ist der einzige, der hart abbricht.
+
+**Fertig, wenn** ein Executor-Lauf ohne `CICD_IMAGE_REPOSITORY` die Test-Phase erreicht und dort die Tests laufen, oder die Forgejo-Workflow das Build-Ziel setzt und der Lauf auf der src.ci grün wird, und die Abbruchstelle im Executor durch einen Test abgedeckt ist.
