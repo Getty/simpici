@@ -1,0 +1,17 @@
+---
+class: standard
+created: 2026-12-05T04:31:01Z
+id: 37
+priority: medium
+status: backlog
+tags:
+- executor
+- docker
+- security
+title: Bei DOCKER_HOST=tcp:// wird der lokale Docker-Socket in Jobs gemountet
+updated: 2026-12-05T04:31:01Z
+---
+
+Befund aus der Bestandsaufnahme zu k33 (D7 in `docs/superpowers/specs/2026-12-05-executor-contract-inventory.md`, nur aus dem Code, nicht nachgeprüft).
+
+Ist `DOCKER_HOST` ein `tcp://`-Daemon und existiert zugleich ein lokaler `/var/run/docker.sock`, mountet der Executor (um Zeile 282–291) den lokalen Socket in `build`/`publish`-Jobs — also einen anderen Daemon als den, der den Job ausführt. Erst reproduzieren, dann entscheiden, welcher Socket (oder keiner) gemeint ist.
