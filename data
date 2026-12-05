@@ -1,0 +1,19 @@
+---
+class: standard
+created: 2026-12-05T04:30:51Z
+id: 35
+priority: medium
+status: backlog
+tags:
+- executor
+- output
+- bug
+title: Die letzte Jobzeile ohne Zeilenende fehlt im Lauf-Log und im Worker-Bericht
+updated: 2026-12-05T04:30:51Z
+---
+
+Befund aus der Bestandsaufnahme zu k33 (D2 in `docs/superpowers/specs/2026-12-05-executor-contract-inventory.md`, nachgeprüft).
+
+Schreibt ein Job als Letztes eine Zeile ohne Zeilenende, fehlt sie im getaggten `[phase/job]`-Strom (`bin/simpici-executor` um Zeile 306) und damit im Log des Runners und im Bericht des Workers; nur `log.<phase>.<job>` enthält sie. Gerade die letzte Zeile ist oft die Fehlermeldung.
+
+**Fertig, wenn** ein Test einen Job mit `printf 'x'` laufen lässt und die Zeile im getaggten Strom behauptet.
