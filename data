@@ -1,0 +1,22 @@
+---
+class: standard
+created: 2026-12-05T04:30:46Z
+id: 34
+priority: high
+status: backlog
+tags:
+- executor
+- provider
+- bug
+- contract
+title: Ein Provider mit Exit 78 lässt den Lauf als skipped enden statt als Fehler
+updated: 2026-12-05T04:30:46Z
+---
+
+Befund aus der Bestandsaufnahme zu k33 (D1 in `docs/superpowers/specs/2026-12-05-executor-contract-inventory.md`, nachgeprüft).
+
+**Was passiert.** Endet ein Provider mit 78, beendet `set -e` den Executor mit 78 (`bin/simpici-executor` um Zeile 210); der Runner (`lib/SimpiCI/Runner.pm` um Zeile 202) meldet den Lauf dann als `skipped`. Allgemein wird jeder Provider-Exit durchgereicht, 127 ist dann nicht von „keine Jobs“ zu unterscheiden.
+
+**Was gelten soll.** `docs/executor.md` (Provider contract): ein Providerfehler lässt die Vorbereitung scheitern, „even with exit 78“. Ein gescheiterter Provider darf nie als übersprungener Lauf erscheinen.
+
+**Fertig, wenn** ein Test in `prove -lr t/` einen Provider mit Exit 78 (und einen mit 127) laufen lässt und einen gescheiterten Lauf behauptet; Changes-Eintrag, weil sichtbar.
