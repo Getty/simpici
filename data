@@ -1,0 +1,20 @@
+---
+class: standard
+created: 2026-12-05T04:31:06Z
+id: 38
+priority: medium
+status: backlog
+tags:
+- executor
+- grammar
+- validation
+title: Image-Ausdrücke und Job-Dateien werden erst beim Start statt beim Planen geprüft
+updated: 2026-12-05T04:31:06Z
+---
+
+Befund aus der Bestandsaufnahme zu k33 (D8, D9 in `docs/superpowers/specs/2026-12-05-executor-contract-inventory.md`).
+
+- D8: Image-Ausdrücke werden nicht validiert: `a++b` → `docker.io/a/:b`, `ghcr.io+13` → `ghcr.io:13`, `localhost+1` → `localhost:1`, Großbuchstaben, ungültige Tags. Sie scheitern erst beim Start mit 125, nach den früheren Phasen; Plan-only zeigt sie als gültig.
+- D9: Ein Verzeichnis `.cicd/<image>+<phase>.sh` wird als Job geplant.
+
+Beides gehört in die Planung (Exit 64 wie bei anderen ungültigen Dateinamen). Berührt die Grammatik — Changes-Eintrag und Test; vgl. k31.
