@@ -1,0 +1,36 @@
+---
+claimed_at: 2026-12-05T04:29:46Z
+claimed_by: simpici-worker
+class: standard
+created: 2026-12-05T04:14:39Z
+id: 33
+priority: medium
+started: 2026-12-05T04:15:09Z
+status: review
+tags:
+- executor
+- windows
+- spike
+- bun
+title: 'Spike: den Executor als Bun-Programm hinter einem getty-bun-Starter'
+updated: 2026-12-05T20:18:15Z
+---
+
+**Idee.** `bin/simpici-executor` ist ein Bash-Skript (Bash, `docker`-CLI, POSIX-Pfade) und zugleich die eine Naht, die alle Einstiege teilen: `lib/SimpiCI/Runner.pm` sucht ihn als externes Programm, die Composite Action und der Worker ebenso. Ersetzt man nur diesen Executor durch ein Bun-Programm hinter einem getty-bun-Starter (`getty-bun.sh`/`.ps1`, eingebunden über skilletor), bleibt das Perl unverändert und der Executor läuft mit exakt gepinnter Runtime auf Linux, Windows und macOS, ohne vorinstallierte Runtime und ohne Git-Bash-Pfad-Mangling. Bezug: k6 (Windows-Ausführungsmodell).
+
+**Was Bun nicht löst.** Die Jobs bleiben `.sh` in Linux-Images; auf Windows startet Docker trotzdem keine Linux-Images — die Frage aus k6 („wo läuft ein Job?“) bleibt offen. Jobs in Bun-Shell oder als `.ts` wären eine Grammatikänderung und eine eigene Entscheidung.
+
+**Schritte.**
+1. Bestandsaufnahme (read-only): alles, was der Bash-Executor tut, als Liste von Vertragspunkten — Dateinamen-Grammatik und Image-Auflösung, Phasen und Reihenfolge, Exit-Codes (0, 78, Abbruch), Mounts (Checkout ro, Ausgabe/Artefakte je Job, `$CICD_INPUTS`), Umgebungsvariablen, Secrets-Scope, Provider, Plan-only-Modus, Signal- und Cleanup-Semantik (`trap`, cidfiles, kill/rm), Ausgaben und Berichte. Je Punkt: wo im Code, ob ein Test in `prove -lr t/` ihn behauptet, was linux-/bash-spezifisch ist.
+2. Black-Box-Tests für die ungedeckten Vertragspunkte (vgl. k31).
+3. Port nach Bun, grün gegen `prove -lr t/` auf Linux; danach ein Lauf auf machoke.
+
+**Randbedingungen.** Danach gibt es genau einen Executor — keine Bash- und Bun-Version parallel. Der Worker im isolierten Netz erreicht nur src.ci: Bun muss ins Worker-Image/VM-Template oder gespiegelt werden. `@getty/bun-runtime` existiert nicht; gebraucht wird nur der Starter. Auslieferung in der CPAN-Dist (`share/`) vs. `bun build --compile` je Plattform ist offen. Bun ist eine neue Abhängigkeit und braucht die Begründung oben.
+
+**Fertig (Spike), wenn** die Bestandsaufnahme steht und entschieden ist, ob der Port angegangen wird.
+
+2026-12-05 04:29 Schritt 1 erledigt: Bestandsaufnahme in docs/superpowers/specs/2026-12-05-executor-contract-inventory.md (28 Vertragspunkte V1-V28, implizite Abhängigkeiten, Plattformfragen). 33 ungedeckte Vertragspunkte (U1-U33): 3 nur t/action-runner.sh, 1 nur Quelltext-Scan t/62, 4 teilweise, 25 ohne jeden Test. 18 Befunde D1-D18, u. a. D1: Provider-Exit 78 wird Executor-Exit 78, Runner meldet 'skipped' (widerspricht docs/executor.md); D2: letzte Job-Zeile ohne Zeilenende fehlt im Log; D3/D4: Grammatik und Plan-Reihenfolge locale-abhängig. Grundlinie: prove -lr t/ grün (49 Dateien, 2584 Tests), t/action-runner.sh grün.
+
+2026-12-05 04:29 Bestandsaufnahme (Schritt 1) fertig, read-only: nur docs/superpowers/specs/2026-12-05-executor-contract-inventory.md neu, kein Code geändert. Geprüft: prove -lr t/ grün, bash t/action-runner.sh grün; ungetestetes Verhalten mit Stub-docker gegen den echten Executor nachgeprüft (Provider-Exit 78, letzte Zeile ohne LF, Locale-Effekte, INT/HUP, Plan-Fehler). Ergebnis: 33 ungedeckte Punkte, 18 Drift-/Bug-Befunde (nicht behoben). Entscheidung über den Port steht aus.
+
+2026-12-05 20:18 Inventory committed as 2a930aa; card stays in review pending the maintainer's decision on the port.
