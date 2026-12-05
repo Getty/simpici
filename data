@@ -1,0 +1,20 @@
+---
+class: standard
+created: 2026-12-05T04:30:56Z
+id: 36
+priority: medium
+status: backlog
+tags:
+- executor
+- grammar
+- contract
+title: Dateinamen-Grammatik und Job-Reihenfolge hängen von der Locale ab
+updated: 2026-12-05T04:30:56Z
+---
+
+Befund aus der Bestandsaufnahme zu k33 (D3, D4 in `docs/superpowers/specs/2026-12-05-executor-contract-inventory.md`, nachgeprüft).
+
+- D3: `linux+test.ä.sh` wird unter `en_US.UTF-8`/`de_DE.UTF-8` angenommen, unter `C`/`C.UTF-8` abgelehnt (Regex, `bin/simpici-executor` um Zeile 70).
+- D4: Plan- und Startreihenfolge kommen aus `sort` und hängen damit ebenfalls von der Locale ab (um Zeile 235).
+
+Derselbe Commit verhält sich also je nach Host-Locale anders. Für einen Bun-Port (k33) muss das ohnehin entschieden werden: festlegen (z. B. ASCII-Grammatik, Byte-Sortierung), dokumentieren und testen. Grammatik ist Vertrag — Changes-Eintrag.
