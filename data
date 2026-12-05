@@ -1,0 +1,29 @@
+---
+class: standard
+created: 2026-12-05T04:31:11Z
+id: 39
+priority: low
+status: backlog
+tags:
+- executor
+- docs
+- cleanup
+title: Kleinere Befunde aus der Executor-Bestandsaufnahme (D5, D6, D10–D18)
+updated: 2026-12-05T04:31:11Z
+---
+
+Sammelkarte aus der Bestandsaufnahme zu k33; Details je Punkt in `docs/superpowers/specs/2026-12-05-executor-contract-inventory.md`, Abschnitt (c).
+
+- D5: ohne Kontext wird die Clone-URL `/unknown.git`.
+- D6: `SIMPICI_PROVIDERS` wird nur bis zum ersten Zeilenende gelesen, die Doku sagt „whitespace-separated“.
+- D10: unerreichbarer `:`-Zweig in der Registry-Erkennung.
+- D11: `umask 077` doppelt.
+- D12: `docs/executor.md` sagt, `CICD_IMAGE_REPOSITORY` gehe „also to build jobs“ — er geht an jeden Job.
+- D13: Runner übergibt `CICD_EVENT_FILE` und `CICD_ROOT`, der Executor ignoriert beide.
+- D14: Executor nimmt Run-Nummer 0/führende Nullen an, der Runner sucht nur `[1-9][0-9]*`.
+- D15: keine Step-Summary bei 64/65/127 oder Signal.
+- D16: kein Trap für `HUP`.
+- D17: Provider-Images ungeprüft an `docker run` (Betreiberkonfiguration, nur Hinweis).
+- D18: Workspace ungeprüft (relativ → Volumename; fehlend → rootful Daemon legt ihn an).
+
+Je Punkt entscheiden: beheben, dokumentieren oder bewusst lassen. Behebungen im Executor gehen idealerweise in den Bun-Port (k33) bzw. vor ihn.
