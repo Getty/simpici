@@ -1,0 +1,33 @@
+---
+class: standard
+created: 2026-12-10T02:34:25Z
+id: 40
+priority: medium
+status: backlog
+tags:
+- daemon
+- executor
+- feature
+- escalated-from:kubernetes-ocp#498
+title: 'A dedicated simpicid instance for a test environment: job directory, environment
+  and timeout per repository'
+updated: 2026-12-10T03:08:13Z
+---
+
+Decided with the maintainer on 2026-12-10. First use case: kubernetes-ocp k498.
+
+GOAL: next to the normal SimpiCI server runs a second simpicid instance (for OCP it is named "ocp") that waits only for specific repositories and, for them, brings up a real test environment (Proxmox VMs), runs the jobs against it and takes the environment down again afterwards. The normal server stays unchanged and never sees these jobs. No fork, no separate launcher: the same simpicid, with new optional settings per repository. A configuration that does not use them behaves exactly as before.
+
+MISSING TODAY:
+1. A job directory per repository instead of the fixed .cicd (hard-coded in the executor, "Build the effective .cicd"). The environment job then lives in e.g. .cicd-ocp/ and the normal server never reads it.
+2. An environment per repository: one command to bring it up, one to take it down, run on the host, outside the job container. The environment credentials (Proxmox API token) stay on the host; the job only receives what the up command outputs (hosts, SSH key, variables). Exclusive: one run at a time per environment. Taken down after failure, signal or a daemon crash as well (cleaned up on restart, like orphaned containers today).
+3. A timeout per repository (global today; a lab run takes hours).
+4. Docker socket and environment values outside build/publish: today only build/publish get the socket and only publish/deploy get the env file from SIMPICI_SECRETS_DIR. The lab job needs both in a phase that is not called publish.
+
+TRIGGER: polling (git ls-remote per interval) is enough; a run takes hours, a minute of latency does not matter. Webhooks stay out of scope, as in the forge-integration design (they need a public endpoint with signature checks and TLS, and polling would still be needed for missed hooks).
+
+OPEN FOR THE DESIGN: names of the settings; whether the environment is local-mode only or later also routed to matching workers by the dispatcher; the format of the handover from the up command to the job.
+
+DONE: a simpicid instance with an environment for one repository brings it up for a run and reliably down afterwards, with tests; an instance without these settings behaves as before.
+
+2026-12-10, maintainer: the polling interval must be settable per repository too (point 3 becomes timeout AND interval per repository), e.g. every 5 minutes for the lab repository, so that many repositories on GitHub are not polled every minute. Option for later, not part of this card: check a GitHub ref through the REST API with a token and ETag (If-None-Match); a 304 answer does not count against the primary rate limit (GitHub docs, best practices for the REST API). The Events API is no alternative for a trigger: GitHub documents its latency as 30 seconds to 6 hours.
