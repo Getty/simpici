@@ -1,0 +1,20 @@
+---
+class: standard
+created: 2026-12-10T02:34:35Z
+id: 41
+priority: low
+status: backlog
+tags:
+- daemon
+- github
+- feature
+- escalated-from:kubernetes-ocp#498
+title: Report the result of a run to GitHub as a commit status
+updated: 2026-12-10T03:05:29Z
+---
+
+Discussed with the maintainer on 2026-12-10. Use case: kubernetes-ocp k498 (test lab driven by a dedicated simpicid instance).
+
+The repository lives on GitHub. simpicid can already poll it (git ls-remote, GitHub URLs are accepted as clone_url), but does not report the result back: status reporting is designed only for Forgejo/Gitea (forge integration). Wanted: a commit status with its own context (e.g. "ocp-lab") through the GitHub status API, the token read from a private file like the other secrets.
+
+Not urgent: the lab starts without reporting back; results are in the SimpiCI report/viewer. Does not depend on k40, but belongs with it.
