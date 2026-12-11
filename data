@@ -1,0 +1,33 @@
+---
+class: standard
+created: 2026-12-10T05:37:08Z
+id: 42
+priority: low
+status: backlog
+tags:
+- daemon
+- github
+- feature
+- escalated-from:kubernetes-ocp#498
+title: A small webhook relay at the edge that pokes the internal simpicid instances
+updated: 2026-12-11T01:10:18Z
+---
+
+Discussed with the maintainer on 2026-12-10. Related: k40 (dedicated instance for a test environment, interval per repository), k41 (commit status to GitHub), approach B of the forge-integration design (Forgejo webhooks, deferred there).
+
+WHY: polling every repository with git ls-remote every minute does not scale to many repositories on GitHub. The SimpiCI host has a fixed public IP and can take webhooks. But simpicid is the internal service and stays internal; the publicly reachable part should be small and separate. Triggering should not depend on configuring each repository or organisation on GitHub separately.
+
+DESIGN (maintainer: "a small redirector"):
+1. simpici-relay: its own small program and container, at the public IP. No shared state with simpicid.
+2. It takes GitHub webhooks over HTTPS and checks every delivery against the shared secret (X-Hub-Signature-256, HMAC) before reading anything from it. A delivery that fails the check is refused and logged without its content.
+3. A routing table: repository + ref pattern -> internal target(s), e.g. the lab ref of kubernetes-ocp to the dedicated "ocp" instance (k40), everything else to the normal instance.
+4. It forwards only a poke, never the payload: "repository X, ref Y moved, poll it now". The internal simpicid then runs its usual git ls-remote and decides itself. No internal service trusts the content of a hook; a forged poke costs one extra ls-remote at worst.
+5. simpicid gets a small input for such a poke (poll this repository now), on the internal network only. With pokes in place the per-repository poll interval (k40) can be long, e.g. an hour, as the last safety net.
+6. Fallback for missed deliveries, in the relay: an events poll per account (Events API, users/NAME/events or orgs/NAME/events) with its own interval, independent of repositories and organisations, ETag/If-None-Match (a 304 does not count against the rate limit), obeying X-Poll-Interval. GitHub documents event latency as 30 seconds to 6 hours, so this is a safety net, not the trigger. It pokes the same way.
+7. Account-wide hooks: GitHub has repository and organisation webhooks, and a GitHub App whose single webhook covers every repository it is installed on. A user account has no account-wide webhook of its own, so for repositories under a user account the App is the way to one URL for everything.
+
+OPEN: GitHub App vs organisation webhooks; TLS in the relay or a reverse proxy in front; the poke transport into simpicid (HTTP on the internal network, a socket, a queue file); Forgejo webhooks through the same relay later.
+
+DONE: a push on GitHub pokes the matching internal instance within seconds and its run starts without waiting for the poll interval; a dropped delivery is caught by the events poll; a delivery with a wrong signature is refused; simpicid itself is not reachable from outside.
+
+2026-12-11 01:10 Maintainer confirmed: the relay is a generic part of SimpiCI (lives in this repository, its own binary/container), with GitHub support from the start.
