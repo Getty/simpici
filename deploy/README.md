@@ -310,6 +310,89 @@ The publish variable is a convention used by these scripts, not authorization.
 In production services, credentials and network access must be restricted
 independently of such guards.
 
+### A dedicated instance for a test environment
+
+A long-lived test environment belongs to a separate local-mode daemon with
+its own state root and configuration. It is not a second launcher and does
+not change the ordinary daemon: both instances are `simpicid`, but the
+ordinary configuration does not list the repository below and therefore never
+reads its `.cicd-ocp/` jobs.
+
+For example, an OCP lab instance can use
+`/etc/simpici/ocp.json`. Replace the repository URL, ref and absolute command
+paths with the local values:
+
+```json
+{
+  "root": "/var/lib/simpici-ocp",
+  "interval": 60,
+  "timeout": 900,
+  "repositories": [
+    {
+      "name": "example/kubernetes-ocp",
+      "clone_url": "ssh://git@example.invalid/example/kubernetes-ocp.git",
+      "refs": ["refs/heads/main"],
+      "build_initial": false,
+      "jobs_dir": ".cicd-ocp",
+      "interval": 300,
+      "timeout": 14400,
+      "docker_phases": ["build", "test", "publish"],
+      "secret_phases": ["test", "publish", "deploy"],
+      "environment": {
+        "name": "ocp",
+        "up": ["/usr/local/libexec/simpici-ocp-up"],
+        "down": ["/usr/local/libexec/simpici-ocp-down"],
+        "phases": ["test"],
+        "down_timeout": 900
+      }
+    }
+  ]
+}
+```
+
+This entry is polled every five minutes and its run may use four hours; the
+other instance keeps its own interval and timeout. Its jobs come only from
+`.cicd-ocp/`, so the ordinary instance cannot discover them. Docker access
+and the optional `test.env` file are available to its `test` jobs as well as
+to the listed default phases. Registry variables still reach only `publish`
+and `deploy`; moving a secret file to `test` does not turn that phase into a
+credential authorization boundary.
+
+Install a second service such as `simpicid-ocp.service`, with the same
+service-account restrictions as the ordinary daemon, its own
+`ExecStart=/usr/local/bin/simpicid --config /etc/simpici/ocp.json` and a
+private state root. Its service environment may set
+`SIMPICI_SECRETS_DIR=/etc/simpici/ocp-secrets` if the repository needs
+phase-scoped job variables. The Proxmox token and similar environment-control
+credentials belong instead in a host-only service environment read by the
+`up` and `down` commands. They must not be put in `test.env`, the checkout or
+a job script.
+
+`up` and `down` are argument lists, not shell snippets. SimpiCI starts each
+in the private handover directory below the instance state root, never in the
+checkout, with `CICD_REPOSITORY`, `CICD_REF`, `CICD_COMMIT`,
+`CICD_RUN_NUMBER` and `SIMPICI_ENVIRONMENT_DIR`. The `up` command writes only
+the values jobs may use, for example `$SIMPICI_ENVIRONMENT_DIR/env`. Its
+`test` jobs receive that directory read-only as `/environment` and can source
+`/environment/env`; SimpiCI does not parse it. Do not print a token or other
+credential from either command: both commands write their output to the
+native run log.
+
+The instance holds one lock named `ocp` from before `up` through `down`, so
+only one run uses that environment. It runs `down` after every started `up`,
+including after a job failure, timeout or orderly daemon signal. A daemon
+killed before cleanup leaves a marker; the restarted instance takes the
+environment down before it polls, and a later run retries a failed teardown
+before another `up`. Make both commands safe to repeat and give the daemon
+account only the host permissions they require.
+
+Check the new service configuration as its service account before enabling or
+restarting it:
+
+```sh
+sudo -u simpici simpicid --check --config /etc/simpici/ocp.json
+```
+
 ### Check the configuration before you start or restart
 
 ```sh

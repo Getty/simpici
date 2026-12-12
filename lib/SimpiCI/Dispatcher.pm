@@ -24,7 +24,7 @@ has config => (is => 'ro', isa => HashRef, required => 1);
 # through. t/62-grant-validation.t holds this list against the executor.
 sub reserved_secret_names {
   return qw(
-    CICD_ARTIFACTS CICD_BRANCH CICD_CLONE_URL CICD_COMMIT CICD_EVENT
+    CICD_ARTIFACTS CICD_BRANCH CICD_CLONE_URL CICD_COMMIT CICD_ENVIRONMENT CICD_EVENT
     CICD_EVENT_FILE CICD_IMAGE_REF CICD_IMAGE_REPOSITORY CICD_INPUTS CICD_JOB
     CICD_OUTPUT CICD_PHASE CICD_PROVIDER_OUT CICD_PUBLISH_IMAGE CICD_REF
     CICD_REGISTRY CICD_REGISTRY_USER CICD_REPOSITORY CICD_ROOT CICD_RUN_NUMBER
@@ -178,6 +178,9 @@ sub _inspect {
       next;
     }
     my $where = 'repository '.$self->_repository_label($repo->{name}).' (repositories['.$r.'])';
+    # The timeout of an entry goes into the claims of its events.
+    push @findings, map { +{ entry => 1, message => $where.': '.$_ } }
+      $self->config_class->repository_setting_rejections($repo, 'timeout');
     my $secrets = $repo->{secrets} // [];
     unless (ref $secrets eq 'ARRAY') {
       push @findings, { message => $where.': secrets must be a list' };
@@ -334,7 +337,7 @@ sub _serve {
     # It is written for a claim without secrets too: a completion whose
     # snapshot is missing has nothing to prove its log needs no redaction.
     $self->queue->store->write_json('claims/'.$record->{run}.'.json', $secrets);
-    return { %$record, secrets => $secrets, timeout => $self->config->{timeout} // 3600 };
+    return { %$record, secrets => $secrets, timeout => $self->claim_timeout($record->{event}) };
   }
   if ($operation eq 'finish') {
     my $run = $request->{run};
@@ -364,6 +367,33 @@ sub _serve {
     return $report;
   }
   return ( undef, 'invalid request', __PACKAGE__.' unsupported operation' );
+}
+
+# The limit of a run of the event: the timeout of the entry its grants come
+# from, the first with the repository and the clone URL of the event, or
+# else the top-level timeout.
+sub claim_timeout {
+  my ( $self, $event ) = @_;
+
+  my ( $entry ) = grep { ref $_ eq 'HASH'
+      && ( $_->{name} // '' ) eq $event->{repository} && ( $_->{clone_url} // '' ) eq $event->{clone_url} }
+    ( $self->config->{repositories} // [] )->@*;
+  return ( $entry ? $entry->{timeout} : undef ) // $self->config->{timeout} // 3600;
+}
+
+# The longest limit a claim of a configuration can be given, of those that
+# can be used: a lease has to outlast it. Also called on the class, before
+# there is a queue.
+sub longest_timeout {
+  my ( $self, $config ) = @_;
+
+  my $rules = $self->config_class;
+  my $longest = $rules->positive_integer($config->{timeout}) ? $config->{timeout} : 3600;
+  my $repositories = ref $config->{repositories} eq 'ARRAY' ? $config->{repositories} : [];
+  for my $timeout (map { ref $_ eq 'HASH' ? $_->{timeout} : () } @$repositories) {
+    $longest = $timeout if $rules->positive_integer($timeout) && $timeout > $longest;
+  }
+  return $longest;
 }
 
 sub failure_log_name { 'dispatch.log' }
@@ -544,7 +574,8 @@ five things:
 =item C<configuration unusable>
 
 The configuration cannot be read, a setting the request needs cannot be
-used, or, for a claim, a grant or the C<timeout> cannot. No lease is taken.
+used, or, for a claim, a grant, the C<timeout> or the C<timeout> of an
+entry of C<repositories> cannot. No lease is taken.
 
 =item C<request not read in time>
 
@@ -749,7 +780,8 @@ check needs no queue.
 The same as hash references, each with the line as its C<message> and with
 a true C<entry> if the finding is one about the entry of the repository, not
 about the grant: C<repositories> that are no list, an entry that is no
-object, one without name and clone URL, a name with a control character.
+object, one without name and clone URL, a name with a control character,
+a C<timeout> of the entry that is no positive integer.
 L<SimpiCI::App::Eventd/check> reports those itself and leaves them out.
 
 =head2 event_class
@@ -760,7 +792,8 @@ is held against.
 
 =head2 config_class
 
-Class that has the rule for the C<timeout> of a claim, L<SimpiCI::Config>.
+Class that has the rules for the C<timeout> of a claim, the top-level one
+and that of an entry, L<SimpiCI::Config>.
 
 =head2 grant_keys
 
@@ -789,8 +822,27 @@ or C<{ rejected =E<gt> REASON }> for L</A completion that is refused>.
 Croaks for any other request and for every error.
 
 A claim is refused before it takes a lease if a grant cannot be used or if
-the C<timeout> of the configuration is no positive integer: the timeout
-goes into the claim, and a worker aborts a claim whose timeout is none.
+the C<timeout> of the configuration or of an entry of C<repositories> is no
+positive integer: the timeout goes into the claim, and a worker aborts a
+claim whose timeout is none. The claim has the timeout of L</claim_timeout>.
+
+=head2 claim_timeout
+
+  my $seconds = $dispatcher->claim_timeout($event);
+
+The limit of a run of the event, a hash of the fields of an event: the
+C<timeout> of the entry of C<repositories> its grants come from, the first
+with its repository and clone URL, or else the top-level C<timeout>, or
+3600.
+
+=head2 longest_timeout
+
+  my $seconds = SimpiCI::Dispatcher->longest_timeout($config);
+
+The longest limit a claim of a decoded configuration can be given: the
+largest of the top-level C<timeout> (3600 without it) and the C<timeout> of
+every entry, of those that are positive integers. C<simpici-dispatch> leases
+a claim for it and 30 minutes more.
 
 =head2 serve
 

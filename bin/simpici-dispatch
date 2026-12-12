@@ -76,12 +76,12 @@ sub serve {
   fail('invalid request', 'simpici-dispatch request is no JSON')
     unless eval { $request = JSON::MaybeXS->new->decode($input); 1 };
   # A completion needs no timeout, and none that cannot be used keeps it
-  # from being recorded. A claim is refused for it by the dispatcher.
-  my $timeout = defined SimpiCI::Config->setting_rejection($config, 'timeout')
-    ? 3600 : $config->{timeout} // 3600;
+  # from being recorded. A claim is refused for it by the dispatcher. The
+  # lease outlasts the longest timeout a claim can be given, that of a
+  # repository included.
   my $queue = SimpiCI::Queue->new(
     store => SimpiCI::Store->new(root => path($root)),
-    lease_seconds => $timeout + 1800
+    lease_seconds => SimpiCI::Dispatcher->longest_timeout($config) + 1800
   );
   my ( $response, $reason, @details ) = SimpiCI::Dispatcher->new(queue => $queue, config => $config)
     ->serve($worker, $request);
@@ -112,9 +112,12 @@ size-limited JSON claim or finish request on standard input. The dispatcher
 never checks out or executes repository code. Use a dedicated account.
 
 The configuration is read for each request. A claim first checks every secret
-grant of every repository and the C<timeout> it hands to the worker; if one
-of them cannot be used, the claim fails with C<configuration unusable> and
-takes no lease. A finish request is served without that check, so a
+grant of every repository and the C<timeout> it hands to the worker, that
+of the entry of its repository or else the top-level one; if one of them
+cannot be used, the claim fails with C<configuration unusable> and takes no
+lease. The lease of a claim lasts the longest C<timeout> of the
+configuration, top-level or of an entry, and 30 minutes more, see
+L<SimpiCI::Dispatcher/longest_timeout>. A finish request is served without that check, so a
 completed run is not lost to a configuration error.
 
 A claim leaves the secret values it handed out in C<claims/E<lt>runE<gt>.json>
@@ -254,7 +257,9 @@ For every request: that the file is a JSON object, that C<root> is a
 nonempty string and that C<request_read_timeout>, if set, is a positive
 integer. For a claim in addition: every grant of every repository, see
 L<SimpiCI::Dispatcher/problems>, and that C<timeout>, if set, is a positive
-integer, by the rule of L<SimpiCI::Config/setting_rejection>. A completion
+integer, at the top by the rule of L<SimpiCI::Config/setting_rejection> and
+in every entry of C<repositories> by that of
+L<SimpiCI::Config/repository_setting_rejections>. A completion
 is recorded whatever the grants and the C<timeout> are.
 
 The clone URLs, the C<refs> and the other settings of the configuration are

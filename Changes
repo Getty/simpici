@@ -1,4 +1,7 @@
 {{$NEXT}}
+  - Configure each repository with its own jobs directory, polling interval and
+    run timeout, phase-specific Docker and secret-file access, and a host
+    environment that reliably starts before and is torn down after every run.
   - Introduce the SimpiCI distribution with normalized events, exact detached
     checkouts, filesystem state and public JSON/log reports. Local logs are
     unredacted; worker uploads redact assigned secret values.

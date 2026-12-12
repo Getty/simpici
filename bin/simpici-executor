@@ -154,6 +154,61 @@ if [[ -n "${SIMPICI_INSTANCE:-}" ]]; then
   )
 fi
 
+# What the entry point decides for this run beyond the event: where the jobs
+# are in the checkout and which phases get the Docker socket, the secret
+# file of their phase and the environment directory. Each is checked here,
+# before a provider runs, and named without its value. Unset, each has the
+# value that was fixed before it was a setting.
+jobs_dir="${SIMPICI_JOBS_DIR:-.cicd}"
+[[ "$jobs_dir" =~ ^[A-Za-z0-9_.-]+$ && "$jobs_dir" != -* && "$jobs_dir" != . \
+    && "$jobs_dir" != *..* ]] || {
+  printf 'SimpiCI: invalid SIMPICI_JOBS_DIR: one directory name of letters, digits, ".", "_" and "-", not beginning with "-" and without ".."\n' >&2
+  exit 64
+}
+# A link would bring in whatever it points to, outside the checkout as well.
+if [[ -n "${SIMPICI_JOBS_DIR:-}" && -L "$workspace/$jobs_dir" ]]; then
+  printf 'SimpiCI: SIMPICI_JOBS_DIR is a symbolic link\n' >&2
+  exit 64
+fi
+docker_phases=(build publish)
+secret_phases=(publish deploy)
+environment_phases=()
+[[ -n "${SIMPICI_DOCKER_PHASES+set}" ]] && read -r -a docker_phases <<<"$SIMPICI_DOCKER_PHASES"
+[[ -n "${SIMPICI_SECRET_PHASES+set}" ]] && read -r -a secret_phases <<<"$SIMPICI_SECRET_PHASES"
+read -r -a environment_phases <<<"${SIMPICI_ENVIRONMENT_PHASES:-}"
+check_phases() {
+  local setting="$1" phase
+  shift
+  for phase in "$@"; do
+    phase_rank "$phase" >/dev/null || {
+      printf 'SimpiCI: %s names a phase that does not exist\n' "$setting" >&2
+      exit 64
+    }
+  done
+}
+check_phases SIMPICI_DOCKER_PHASES ${docker_phases[@]+"${docker_phases[@]}"}
+check_phases SIMPICI_SECRET_PHASES ${secret_phases[@]+"${secret_phases[@]}"}
+check_phases SIMPICI_ENVIRONMENT_PHASES ${environment_phases[@]+"${environment_phases[@]}"}
+environment_dir="${SIMPICI_ENVIRONMENT_DIR:-}"
+if [[ -n "$environment_dir" ]]; then
+  [[ "$environment_dir" == /* && -d "$environment_dir" && ! -L "$environment_dir" ]] || {
+    printf 'SimpiCI: SIMPICI_ENVIRONMENT_DIR must be the absolute path of a directory\n' >&2
+    exit 64
+  }
+  (( ${#environment_phases[@]} > 0 )) || {
+    printf 'SimpiCI: SIMPICI_ENVIRONMENT_DIR needs SIMPICI_ENVIRONMENT_PHASES\n' >&2
+    exit 64
+  }
+fi
+
+# True if the phase is one of those that follow it.
+phase_listed() {
+  local phase="$1" listed
+  shift
+  for listed in "$@"; do [[ "$listed" == "$phase" ]] && return 0; done
+  return 1
+}
+
 # Sets json_encoded to the value as a JSON string. A line end or another
 # control character would have to be escaped to stand in one and has no
 # place in any of these values; it is refused with 65. The result is a
@@ -184,14 +239,15 @@ umask 077
 printf '{%s\n}\n' "$event_json" >"$event_host"
 unset event_json event_field event_variable json_encoded
 
-# Build the effective .cicd in a writable staging directory: the repository's
-# own top-level jobs first, then whatever providers contribute. The checkout
-# stays read-only, and a repository need not ship a .cicd at all when a provider
-# supplies its jobs.
+# Build the effective job directory (.cicd unless SIMPICI_JOBS_DIR names
+# another) in a writable staging directory: the repository's own top-level
+# jobs first, then whatever providers contribute. The checkout stays
+# read-only, and a repository need not ship a job directory at all when a
+# provider supplies its jobs.
 staging="$action_temp/cicd"
 mkdir -p "$staging"
-if [[ -d "$workspace/.cicd" ]]; then
-  cp -rp "$workspace/.cicd/." "$staging/"
+if [[ -d "$workspace/$jobs_dir" ]]; then
+  cp -rp "$workspace/$jobs_dir/." "$staging/"
 fi
 
 # Providers are pinned, org-owned images that generate additional .sh job files.
@@ -226,7 +282,7 @@ shopt -s nullglob
 scripts=("$staging/"*.sh)
 shopt -u nullglob
 (( ${#scripts[@]} > 0 )) || {
-  printf 'SimpiCI: no .cicd/*.sh jobs from the checkout or any provider\n' >&2
+  printf 'SimpiCI: no %s/*.sh jobs from the checkout or any provider\n' "$jobs_dir" >&2
   exit 127
 }
 plan="$action_temp/plan"
@@ -262,9 +318,13 @@ run_job() {
       -e CICD_REGISTRY_PASSWORD
       -e "CICD_PUBLISH_IMAGE=${CICD_PUBLISH_IMAGE:-false}"
     )
-    if [[ -n "${SIMPICI_SECRETS_DIR:-}" && -f "$SIMPICI_SECRETS_DIR/$phase.env" ]]; then
-      environment+=( --env-file "$SIMPICI_SECRETS_DIR/$phase.env" )
-    fi
+  fi
+  # The secret file of the phase, in the phases SIMPICI_SECRET_PHASES names
+  # (publish and deploy unless it names others). The registry variables
+  # above stay with publish and deploy.
+  if phase_listed "$phase" ${secret_phases[@]+"${secret_phases[@]}"} \
+      && [[ -n "${SIMPICI_SECRETS_DIR:-}" && -f "$SIMPICI_SECRETS_DIR/$phase.env" ]]; then
+    environment+=( --env-file "$SIMPICI_SECRETS_DIR/$phase.env" )
   fi
   local -a mounts=(
     -v "$workspace:/workspace:ro" -v "$staging:/cicd:ro"
@@ -287,9 +347,16 @@ run_job() {
     context_socket="$(docker context inspect --format '{{.Endpoints.docker.Host}}' 2>/dev/null || true)"
     [[ "$context_socket" == unix://* ]] && docker_socket="${context_socket#unix://}"
   fi
-  if [[ "$phase" == build || "$phase" == publish ]] && [[ -S "$docker_socket" ]]; then
+  if phase_listed "$phase" ${docker_phases[@]+"${docker_phases[@]}"} && [[ -S "$docker_socket" ]]; then
     mounts+=( -v "$docker_socket:/var/run/docker.sock" )
     environment+=( -e DOCKER_HOST=unix:///var/run/docker.sock )
+  fi
+  # What the entry point brought up for the run, read-only, in the phases
+  # SIMPICI_ENVIRONMENT_PHASES names.
+  if [[ -n "$environment_dir" ]] \
+      && phase_listed "$phase" ${environment_phases[@]+"${environment_phases[@]}"}; then
+    mounts+=( -v "$environment_dir:/environment:ro" )
+    environment+=( -e CICD_ENVIRONMENT=/environment )
   fi
   printf 'SimpiCI: %s/%s using %s\n' "$phase" "$job" "$image" >&2
   # Jobs in a phase run concurrently, so their output would interleave into one

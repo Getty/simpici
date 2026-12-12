@@ -70,6 +70,83 @@ sub setting_rejection {
     : ( !ref $value && length $value ? () : $name.' must be a nonempty string' );
 }
 
+# The phases of the executor, in their order.
+sub phases { qw( prepare build test package publish deploy ) }
+
+# The settings of an entry of "repositories" beside what names and selects
+# the repository, in the order they are checked and reported.
+sub repository_setting_names { qw( jobs_dir interval timeout docker_phases secret_phases environment ) }
+
+# Those of them that only a local run can follow: the executor of a worker is
+# not told of them.
+sub local_repository_settings { qw( jobs_dir docker_phases secret_phases environment ) }
+
+sub environment_keys { qw( name up down phases down_timeout ) }
+
+# The job directory as the executor takes it in SIMPICI_JOBS_DIR.
+sub jobs_dir_valid {
+  my ( $class, $value ) = @_;
+
+  return defined $value && !ref $value && $value =~ /\A[A-Za-z0-9_.-]+\z/
+    && $value !~ /\A-/ && $value ne '.' && index($value, '..') < 0 ? 1 : 0;
+}
+
+# The name of an environment is part of the names of its files.
+sub environment_name_valid {
+  my ( $class, $value ) = @_;
+
+  return defined $value && !ref $value && $value =~ /\A[A-Za-z0-9][A-Za-z0-9_-]{0,63}\z/ ? 1 : 0;
+}
+
+# Why a setting of an entry of "repositories" cannot be used: a list of
+# reasons, empty if it can or is not there. As for the top-level settings,
+# no reason repeats a value.
+sub repository_setting_rejections {
+  my ( $class, $repository, $name ) = @_;
+
+  my $value = $repository->{$name};
+  return unless defined $value;
+  if ($name eq 'interval' || $name eq 'timeout') {
+    return $class->positive_integer($value) ? () : $name.' must be a positive integer';
+  }
+  if ($name eq 'jobs_dir') {
+    return $class->jobs_dir_valid($value) ? ()
+      : 'jobs_dir must be one directory name of letters, digits, ".", "_" and "-", not beginning with "-" and without ".."';
+  }
+  return $class->_phases_rejection($name, $value, 0) if $name eq 'docker_phases' || $name eq 'secret_phases';
+  return $class->_environment_rejections($value) if $name eq 'environment';
+  return $name.' is no setting of a repository';
+}
+
+sub _phases_rejection {
+  my ( $class, $name, $value, $needed ) = @_;
+
+  my %phase = map { $_ => 1 } $class->phases;
+  my $phases = ref $value eq 'ARRAY' && !grep { !defined || ref || !$phase{$_} } @$value;
+  return if $phases && ( @$value || !$needed );
+  return $name.' must be a list of '.( $needed ? 'at least one of ' : '' )
+    .'the phases '.join(', ', $class->phases);
+}
+
+sub _environment_rejections {
+  my ( $class, $environment ) = @_;
+
+  return 'environment must be an object' unless ref $environment eq 'HASH';
+  my @rejections;
+  push @rejections, 'environment name must be 1 to 64 letters, digits, "_" and "-", beginning with a letter or digit'
+    unless $class->environment_name_valid($environment->{name});
+  for my $command (qw( up down )) {
+    my $argv = $environment->{$command};
+    my $strings = ref $argv eq 'ARRAY' && @$argv && !grep { !defined || ref } @$argv;
+    push @rejections, 'environment '.$command.' must be a list of strings that begins with an absolute path'
+      unless $strings && $argv->[0] =~ m{\A/};
+  }
+  push @rejections, map { 'environment '.$_ } $class->_phases_rejection('phases', $environment->{phases}, 1);
+  push @rejections, 'environment down_timeout must be a positive integer'
+    if defined $environment->{down_timeout} && !$class->positive_integer($environment->{down_timeout});
+  return @rejections;
+}
+
 # Returns the decoded configuration, or nothing and the reason. The reason
 # repeats nothing of the file: the decoder would quote the text around the
 # place it stopped at.
@@ -149,6 +226,51 @@ file at that path is not asked: only a run finds that out.
 
 =back
 
+=head1 REPOSITORY SETTINGS
+
+An entry of C<repositories> may carry settings of its own beside what names
+and selects the repository. L</repository_setting_rejections> holds their
+rules; a JSON C<null> counts as a setting that is not there.
+
+=over 4
+
+=item C<interval>, C<timeout>
+
+Seconds, each a positive integer, in place of the top-level setting of that
+name for this entry: how long after the end of a cycle that polled it the
+entry is due again, and the limit of one of its runs. Both modes follow
+them; in dispatcher mode a claim takes the timeout of the entry its grants
+come from.
+
+=item C<jobs_dir>
+
+The directory of the checkout the jobs come from, in place of F<.cicd>: one
+directory name of letters, digits, C<.>, C<_> and C<->, not beginning with
+C<->, not C<.> and without C<..>.
+
+=item C<docker_phases>, C<secret_phases>
+
+Lists of phases, each possibly empty: the phases that get the container
+engine socket (C<build> and C<publish> without the setting) and those that
+get the secrets file (C<publish> and C<deploy>).
+
+=item C<environment>
+
+An object: an environment that is brought up before the jobs of a run and
+taken down after them, whatever their end. C<name> (1 to 64 letters,
+digits, C<_> and C<->, beginning with a letter or digit) names its lock and
+marker, so entries with the same name share one environment and never use it
+at the same time. C<up> and C<down> are commands, each a list of strings
+whose first is an absolute path. C<phases> lists the phases, at least one,
+that see the handover directory under F</environment>. C<down_timeout> is
+the limit of C<down> in seconds, 900 without it.
+
+=back
+
+C<jobs_dir>, C<docker_phases>, C<secret_phases> and C<environment> are
+settings of local mode only (L</local_repository_settings>): the executor of
+a worker is not told of them.
+
 =head1 METHODS
 
 =head2 read
@@ -204,5 +326,50 @@ or nothing if the setting names none of L</modes>.
 
 True for a number or a string of decimal digits that does not begin with 0,
 and for nothing else: not for 0, a fraction, a boolean or a list.
+
+=head2 phases
+
+Returns the six phases of the executor, in their order.
+
+=head2 repository_setting_names
+
+Returns the names of the L</REPOSITORY SETTINGS>, in the order they are
+checked in.
+
+=head2 local_repository_settings
+
+Returns those of them that dispatcher mode refuses.
+
+=head2 environment_keys
+
+Returns the keys an C<environment> may have.
+
+=head2 jobs_dir_valid
+
+  my $usable = SimpiCI::Config->jobs_dir_valid($value);
+
+True for a job directory the executor takes in C<SIMPICI_JOBS_DIR>.
+
+=head2 environment_name_valid
+
+  my $usable = SimpiCI::Config->environment_name_valid($value);
+
+True for a name an environment may have.
+
+=head2 repository_setting_rejections
+
+  my @reasons = SimpiCI::Config->repository_setting_rejections($repository, $name);
+
+Returns why the setting of that name of one entry of C<repositories> cannot
+be used, or nothing if it can or is not there. An environment may have
+several reasons at once:
+
+  timeout must be a positive integer
+  jobs_dir must be one directory name of letters, digits, ".", "_" and "-", not beginning with "-" and without ".."
+  secret_phases must be a list of the phases prepare, build, test, package, publish, deploy
+  environment up must be a list of strings that begins with an absolute path
+  environment phases must be a list of at least one of the phases prepare, build, test, package, publish, deploy
+
+Like L</setting_rejection> it never repeats a value.
 
 =cut

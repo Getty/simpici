@@ -9,6 +9,7 @@ use warnings;
 use Carp qw( croak );
 use Getopt::Long qw( GetOptionsFromArray );
 use JSON::MaybeXS;
+use List::Util qw( min );
 use Path::Tiny qw( path );
 use Pod::Usage qw( pod2usage );
 use SimpiCI::Config;
@@ -18,6 +19,7 @@ use SimpiCI::Runner;
 use SimpiCI::Queue;
 use SimpiCI::Source::GitPoll;
 use SimpiCI::Store;
+use Time::HiRes qw( sleep time );
 
 sub config_class { 'SimpiCI::Config' }
 
@@ -27,7 +29,12 @@ sub event_class { 'SimpiCI::Event' }
 
 sub poller_class { 'SimpiCI::Source::GitPoll' }
 
-sub repository_keys { qw( name clone_url refs build_initial secrets ) }
+sub runner_class { 'SimpiCI::Runner' }
+
+sub repository_keys {
+  my ( $class ) = @_;
+  return ( qw( name clone_url refs build_initial secrets ), $class->config_class->repository_setting_names );
+}
 
 sub run {
   my ( $class, @arguments ) = @_;
@@ -59,21 +66,32 @@ sub run {
   croak $errors->[0] if @$errors;
   my $store = $class->store($config);
   my $configured_runner = $runner_script // $config->{runner};
-  my $runner = SimpiCI::Runner->new(
-    store   => $store,
-    timeout => $config->{timeout} // 3600,
-    $configured_runner ? (runner_script => path($configured_runner)) : ()
-  );
+  my $repositories = $config->{repositories};
 
-  my $dispatcher;
+  # What each entry hands its events to: in local mode a runner with the
+  # settings of the entry, in dispatcher mode the one queue.
+  my ( @runners, $dispatcher );
   if ($class->config_class->mode($config) eq 'dispatcher') {
-    $runner = SimpiCI::Queue->new(store => $store);
+    my $queue = SimpiCI::Queue->new(store => $store);
+    @runners = ( $queue ) x @$repositories;
     # Its grants are checked: no configuration is polled for that no claim
     # could be served from.
-    $dispatcher = $class->dispatcher_class->new(queue => $runner, config => $config);
+    $dispatcher = $class->dispatcher_class->new(queue => $queue, config => $config);
+  } else {
+    @runners = map { $class->runner_class->new(
+      store   => $store,
+      timeout => $_->{timeout} // $config->{timeout} // 3600,
+      $configured_runner ? (runner_script => path($configured_runner)) : (),
+      $class->runner_settings($_),
+    ) } @$repositories;
+    $class->take_down_stale_environments(@runners);
   }
 
   my $status = 0;
+  my $interval = $config->{interval} // 60;
+  # When each entry is to be polled next. Kept in memory only: after a start
+  # every entry is polled at once.
+  my %due;
   while (1) {
     # First, so that no repository that hangs or cannot be read keeps it
     # back: a lease that ran out is seen in the next cycle, with or without
@@ -81,10 +99,13 @@ sub run {
     if ($dispatcher) {
       warn $class->interrupted_message($_) for $dispatcher->expire_leases;
     }
-    for my $repository ($config->{repositories}->@*) {
+    my $now = time;
+    my @polled = grep { ( $due{$_} // $now ) <= $now } 0 .. $#$repositories;
+    for my $index (@polled) {
+      my $repository = $repositories->[$index];
       my $poller = $class->poller_class->new(
         store      => $store,
-        runner     => $runner,
+        runner     => $runners[$index],
         repository => $repository,
         defined $config->{ls_remote_timeout}
           ? ( ls_remote_timeout => $config->{ls_remote_timeout} ) : ()
@@ -105,9 +126,54 @@ sub run {
       $poller->poll($observed);
     }
     last if $once;
-    sleep($config->{interval} // 60);
+    # Counted from the end of the cycle, as the pause was before an entry
+    # could have an interval of its own. The loop wakes at least once in the
+    # global interval: in dispatcher mode it ends the leases that ran out.
+    my $ended = time;
+    $due{$_} = $ended + ( $repositories->[$_]{interval} // $interval ) for @polled;
+    $class->wait_until(min($ended + $interval, values %due));
   }
   return $status;
+}
+
+# The one place the daemon waits between two cycles. It may return early: an
+# entry that is not due yet is not polled for it.
+sub wait_until {
+  my ( $class, $deadline ) = @_;
+
+  my $left = $deadline - time;
+  sleep $left if $left > 0;
+  return;
+}
+
+# What a repository entry sets for the runs of a local runner, as arguments
+# of its constructor.
+sub runner_settings {
+  my ( $class, $repository ) = @_;
+
+  my $environment = $repository->{environment};
+  return (
+    defined $repository->{jobs_dir} ? ( jobs_dir => $repository->{jobs_dir} ) : (),
+    map( { defined $repository->{$_} ? ( $_ => [ $repository->{$_}->@* ] ) : () }
+      qw( docker_phases secret_phases ) ),
+    defined $environment ? ( environment => {
+      $environment->%{qw( name up down phases )},
+      down_timeout => $environment->{down_timeout} // 900,
+    } ) : (),
+  );
+}
+
+# An environment whose runner died may still be up. One runner of each
+# environment takes it down; what it cannot take down is warned and stays
+# marked, and the next run of the environment tries again before its up.
+sub take_down_stale_environments {
+  my ( $class, @runners ) = @_;
+
+  my %seen;
+  for my $runner (grep { $_->has_environment } @runners) {
+    $runner->take_down_stale_environment unless $seen{ $runner->environment->{name} }++;
+  }
+  return;
 }
 
 sub store {
@@ -159,6 +225,7 @@ sub repository_problems {
 
   my $repositories = $config->{repositories};
   return 'repositories must be a list' unless ref $repositories eq 'ARRAY';
+  my $dispatching = ( $class->config_class->mode($config) // '' ) eq 'dispatcher';
   my @problems;
   for my $index (0 .. $#$repositories) {
     my $repository = $repositories->[$index];
@@ -167,7 +234,7 @@ sub repository_problems {
       next;
     }
     my $where = $class->_entry($repository, $index).': ';
-    push @problems, map { $where.$_ } $class->_entry_problems($repository);
+    push @problems, map { $where.$_ } $class->_entry_problems($repository, $dispatching);
   }
   return @problems;
 }
@@ -183,7 +250,7 @@ sub _entry {
 }
 
 sub _entry_problems {
-  my ( $class, $repository ) = @_;
+  my ( $class, $repository, $dispatching ) = @_;
 
   my @problems;
   my ( $name, $clone_url ) = $repository->@{qw( name clone_url )};
@@ -204,6 +271,15 @@ sub _entry_problems {
   push @problems, 'build_initial must be true or false'
     unless !defined $initial || JSON::MaybeXS::is_bool($initial)
       || ( !ref $initial && $initial =~ /\A[01]\z/ );
+  my $rules = $class->config_class;
+  push @problems, map { $rules->repository_setting_rejections($repository, $_) }
+    $rules->repository_setting_names;
+  # A worker runs the jobs of a claim with what its own host gives it: the
+  # dispatcher has no way to tell it of these.
+  if ($dispatching) {
+    push @problems, map { $_.' is a setting of local mode only' }
+      grep { defined $repository->{$_} } $rules->local_repository_settings;
+  }
   return @problems;
 }
 
@@ -221,6 +297,10 @@ sub unknown_keys {
     next unless ref $repository eq 'HASH';
     my $where = __PACKAGE__.' '.$class->_entry($repository, $index);
     push @unknown, map { $where.': '.$_ } $class->_unknown($repository, $class->repository_keys);
+    my $environment = $repository->{environment};
+    push @unknown, map { $where.', environment: '.$_ }
+      $class->_unknown($environment, $class->config_class->environment_keys)
+      if ref $environment eq 'HASH';
     my $secrets = $repository->{secrets};
     next unless $dispatching && ref $secrets eq 'ARRAY';
     for my $position (0 .. $#$secrets) {
@@ -312,6 +392,31 @@ step leaves nothing half done that its next cycle does not finish, see
 L<SimpiCI::Queue/expire_leases>. Local mode has no queue and takes no such
 step.
 
+=head2 When a repository is polled
+
+A cycle polls the entries of C<repositories> that are due. After the cycle,
+each entry it polled is due again its C<interval> later, or the top-level
+C<interval> later if the entry has none, counted from the end of the cycle.
+The daemon then waits until the earliest entry is due, and at the latest
+for the top-level C<interval>: a cycle in dispatcher mode ends the leases
+that ran out even if no entry is due. The times are kept in memory only, so
+a daemon that starts polls every entry in its first cycle, and C<--once>
+polls every entry. A run in local mode delays the entries after it:
+an interval is the least time between two polls, not a schedule.
+
+The wait is L</wait_until>, the one place the loop waits.
+
+=head2 Environments
+
+In local mode an entry of C<repositories> may name an C<environment>, see
+L<SimpiCI::Config/REPOSITORY SETTINGS>. Its runs bring it up before their
+jobs and take it down after them, see L<SimpiCI::Runner/Environments>. At
+its start, before the first cycle, the daemon takes down every environment
+that a run left marked as up, a runner that was killed for instance, once
+for each name, see L</take_down_stale_environments>. What cannot be taken
+down is warned and stays marked; the next run of that environment tries
+again before it brings it up.
+
 =head2 Checking the configuration
 
 Before it polls, writes or queues anything, the daemon checks the whole
@@ -377,7 +482,20 @@ and, if it is there, a C<build_initial> that is C<true> or C<false>:
 
 A name with a control character is not printed, in this message or in the
 one for another mistake of its entry: the C<?> stands for it, as for a name
-that is missing. An entry without C<refs>, or with a string in their place,
+that is missing.
+
+The settings of an entry, C<jobs_dir>, C<interval>, C<timeout>,
+C<docker_phases>, C<secret_phases> and C<environment>, are held against
+L<SimpiCI::Config/repository_setting_rejections>. In dispatcher mode all
+but C<interval> and C<timeout> are refused, because the executor of a
+worker is not told of them:
+
+  SimpiCI::App::Eventd repository owner/project (repositories[0]): timeout must be a positive integer
+  SimpiCI::App::Eventd repository owner/project (repositories[0]): environment phases must be a list of at least one of the phases prepare, build, test, package, publish, deploy
+  SimpiCI::App::Eventd repository owner/project (repositories[0]): environment is a setting of local mode only
+
+A key of an C<environment> that nothing reads gets a warning that names the
+entry and C<environment>. An entry without C<refs>, or with a string in their place,
 could not be polled in any cycle, which is why it is refused here. An empty
 list is accepted and asks for every ref the repository has.
 
@@ -564,10 +682,15 @@ and L</unread_message> shows a clone URL by.
 Class that reads and records the refs of a repository,
 L<SimpiCI::Source::GitPoll>.
 
+=head2 runner_class
+
+Class of the runner of each entry in local mode, L<SimpiCI::Runner>.
+
 =head2 repository_keys
 
 The keys an entry of C<repositories> can have: C<name>, C<clone_url>,
-C<refs>, C<build_initial> and C<secrets>. Any other gets a warning of
+C<refs>, C<build_initial>, C<secrets> and
+L<SimpiCI::Config/repository_setting_names>. Any other gets a warning of
 L</unknown_keys>.
 
 =head2 store
@@ -622,7 +745,9 @@ entry is no object, its C<name> or C<clone_url> is missing, empty or no
 string, its C<name> is refused by L<SimpiCI::Event/name_rejection> or its
 C<clone_url> by L<SimpiCI::Event/clone_url_rejection>, its C<refs> are no
 list of nonempty strings, its C<build_initial> is neither a JSON boolean nor
-1 or 0. Every mistake of an entry is returned, not only its first. A problem
+1 or 0, one of its settings is refused by
+L<SimpiCI::Config/repository_setting_rejections> or, in dispatcher mode, is
+a setting of local mode only. Every mistake of an entry is returned, not only its first. A problem
 gives the index of the entry, its name if it has one that can be printed and
 the reason, never the clone URL or any other value of the entry: a URL with
 a token may stand in the place of the object.
@@ -636,8 +761,8 @@ words when C<simpici-dispatch> reads the file without the daemon.
   my @warnings = SimpiCI::App::Eventd->unknown_keys($config, $dispatching);
 
 Returns one line for every key of a decoded configuration that nothing
-reads: at its top, in an entry of C<repositories> and, if the second
-argument is true, in a grant. A key is named if it is a word, and is C<?>
+reads: at its top, in an entry of C<repositories>, in the C<environment>
+of an entry and, if the second argument is true, in a grant. A key is named if it is a word, and is C<?>
 otherwise. The values are not looked at.
 
 =head2 run
@@ -649,6 +774,32 @@ status when C<--once> is used or the loop otherwise ends: 1 if a repository
 was not polled, 0 otherwise. With C<--check> it returns what L</report>
 returns and polls nothing. It croaks with the first error of L</check> for a
 configuration the daemon cannot start with.
+
+=head2 wait_until
+
+  SimpiCI::App::Eventd->wait_until($deadline);
+
+Waits until the epoch time given, or returns at once if it has passed.
+L</run> waits nowhere else between two cycles. It may return early: the next
+cycle polls only the entries that are due, and waits again.
+
+=head2 runner_settings
+
+  my %arguments = SimpiCI::App::Eventd->runner_settings($repository);
+
+Returns what an entry of C<repositories> sets for the runs of its runner, as
+arguments of L<SimpiCI::Runner/new>: C<jobs_dir>, C<docker_phases>,
+C<secret_phases> and C<environment>, each only if the entry has it, the
+environment with a C<down_timeout> of 900 if it has none. Its C<timeout> is
+not among them.
+
+=head2 take_down_stale_environments
+
+  SimpiCI::App::Eventd->take_down_stale_environments(@runners);
+
+Calls L<SimpiCI::Runner/take_down_stale_environment> on the first runner of
+each environment name. L</run> calls it in local mode before the first
+cycle.
 
 =head2 interrupted_message
 
@@ -681,7 +832,8 @@ Required JSON configuration. See C<etc/simpici.example.json>.
 
 =item B<--once>
 
-Poll every configured repository once and exit instead of sleeping. A normally
+Poll every configured repository once and exit instead of sleeping, whatever
+the C<interval> of its entry. A normally
 completed poll returns zero even if a local build failed; inspect the run
 reports for build status. The exit status is 1 if the refs of a repository
 could not be read, be it that the query failed, that it ran into

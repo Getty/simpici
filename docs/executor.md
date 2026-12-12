@@ -45,12 +45,27 @@ preceding checkout step in hosted operation.
 | `SIMPICI_CONCURRENCY` | Maximum concurrent jobs per phase; defaults to `2`, `1` means serial execution. Invalid values and `0` currently fall back to `2`. |
 | `SIMPICI_PROVIDERS` | Whitespace-separated OCI images that generate jobs; an empty value means no providers. |
 | `SIMPICI_PLAN_ONLY` | Exactly `true` displays the job plan without starting job containers. Providers still run beforehand. |
-| `SIMPICI_SECRETS_DIR` | Private directory with optional `publish.env` and `deploy.env` files; passed only to the respective phase. |
+| `SIMPICI_SECRETS_DIR` | Private directory with optional `<phase>.env` files; each is passed only to its own phase, and only in the phases `SIMPICI_SECRET_PHASES` names. |
+| `SIMPICI_JOBS_DIR` | Directory of the checkout the jobs come from; defaults to `.cicd`. One directory name of letters, digits, `.`, `_` and `-`, not beginning with `-`, not `.` and without `..`. When it is set, a symbolic link in its place is refused. |
+| `SIMPICI_DOCKER_PHASES` | Whitespace-separated phases in which an available Docker socket is mounted; defaults to `build publish`. Set and empty, no phase gets it. |
+| `SIMPICI_SECRET_PHASES` | Whitespace-separated phases that get their `<phase>.env` from `SIMPICI_SECRETS_DIR`; defaults to `publish deploy`. Set and empty, no phase gets one. The registry handoff stays with `publish` and `deploy` either way. |
+| `SIMPICI_ENVIRONMENT_DIR` | Absolute path of a host directory, not a symbolic link, that the jobs of `SIMPICI_ENVIRONMENT_PHASES` see read-only under `/environment`, with `CICD_ENVIRONMENT=/environment`. The native runner sets it to the handover directory of an environment, see [Operations](../deploy/README.md#a-dedicated-instance-for-a-test-environment). Unset or empty, nothing is mounted. |
+| `SIMPICI_ENVIRONMENT_PHASES` | Whitespace-separated phases that see `SIMPICI_ENVIRONMENT_DIR`; required with it. |
 | `SIMPICI_INSTANCE` | Set by the native runner and the worker, not by hand: the 32 hexadecimal digits of their state root. With it, every container the executor starts is labelled, see [Containers of a run](#containers-of-a-run). Any other value ends the executor with exit `64`. |
-| `DOCKER_HOST` / Docker context | Selects the Docker endpoint. A Unix socket can be mounted in build/publish; a TCP/TLS daemon is not automatically passed through to job containers. |
+| `DOCKER_HOST` / Docker context | Selects the Docker endpoint. A Unix socket can be mounted in build/publish, or the phases of `SIMPICI_DOCKER_PHASES`; a TCP/TLS daemon is not automatically passed through to job containers. |
 | `RUNNER_TEMP` / `TMPDIR` | Base directory for temporary data; keep outside the checkout. Defaults to `/tmp` if neither is set. |
 | `GITHUB_STEP_SUMMARY` | Optional hosted path for a Markdown summary. |
 | `CICD_IMAGE_REPOSITORY` | Target image chosen by the entry point, for example `ghcr.io/acme/example`; also passed to build jobs. |
+
+`SIMPICI_JOBS_DIR`, `SIMPICI_DOCKER_PHASES`, `SIMPICI_SECRET_PHASES`,
+`SIMPICI_ENVIRONMENT_DIR` and `SIMPICI_ENVIRONMENT_PHASES` are checked
+before any provider runs. A value that cannot be used, a phase that does not
+exist among them, ends the executor with exit `64` and a line that names the
+variable, never its value. Unset, each of them leaves the executor as it was
+before it existed: the same containers, mounts and variables. The native
+daemon `simpicid` sets them for the runs of a repository entry in local mode, see
+[Operations](../deploy/README.md#2-polling-on-one-machine); the
+distributed worker sets none of them.
 
 The temporary working tree defaults to
 `${RUNNER_TEMP:-${TMPDIR:-/tmp}}/simpici.XXXXXXXX`. Output and artifacts are
@@ -120,6 +135,7 @@ environment variables do not automatically become job variables either.
 | `CICD_OUTPUT` | Writable working directory for this job alone |
 | `CICD_ARTIFACTS` | Writable artifact directory of this job; jobs of later phases read it through `CICD_INPUTS` |
 | `CICD_INPUTS` | Always `/inputs`; holds `<phase>/<job>/` for each job of an earlier phase, read-only. The directory is absent in the first phase that has jobs |
+| `CICD_ENVIRONMENT` | Always `/environment`, and only in the phases of `SIMPICI_ENVIRONMENT_PHASES` when `SIMPICI_ENVIRONMENT_DIR` is set: what the entry point brought up for the run, read-only. Unset otherwise |
 
 Only `publish` and `deploy` jobs receive the registry variables
 `CICD_REGISTRY`, `CICD_REGISTRY_USER`, `CICD_REGISTRY_PASSWORD` and
@@ -203,7 +219,9 @@ or direct run.
 ## Job files, images and phases
 
 - Only top-level files in the effective `.cicd` plan are jobs. For example,
-  `lib/` can hold shared helper files.
+  `lib/` can hold shared helper files. The plan starts from the job
+  directory of the checkout, `.cicd` unless `SIMPICI_JOBS_DIR` names
+  another; `CICD_ROOT` is the effective plan either way.
 - The format is `<image>+<phase>[.<job>].sh`. Job filenames do not support
   `@sha256:` digests or registry port numbers. Single-component names without
   a tag must be one of the aliases `linux`, `perl`, `node` or `python`.
@@ -223,7 +241,9 @@ or direct run.
 | `publish` | 5 | Registry handoff; an available Docker socket is mounted |
 | `deploy` | 6 | Registry handoff, but no automatic Docker socket mount |
 
-A socket mount depends on a suitable socket being available.
+The socket and secret columns of this table are the defaults:
+`SIMPICI_DOCKER_PHASES` and `SIMPICI_SECRET_PHASES` move them to other
+phases. A socket mount depends on a suitable socket being available.
 Docker access effectively means control over the Docker host. The read-only
 workspace mount does not reliably limit these privileges.
 
@@ -239,6 +259,7 @@ has finished; this is not an immediate fail-fast abort.
 | All existing jobs skipped | Executor currently exits with `0`, not a distinct overall `skipped` status |
 | No jobs present | Executor exit `127`; at least one repository or provider job must exist |
 | Job plan error | For example, exit `64` for invalid names or duplicate job IDs |
+| Host setting that cannot be used | Exit `64` before any provider runs, for one of `SIMPICI_JOBS_DIR`, `SIMPICI_DOCKER_PHASES`, `SIMPICI_SECRET_PHASES`, `SIMPICI_ENVIRONMENT_DIR`, `SIMPICI_ENVIRONMENT_PHASES` or `SIMPICI_INSTANCE` |
 | Event value with a line end or another control character | Executor exit `65` before any provider or job starts, see [The event file](#the-event-file) |
 
 Provider or host errors can produce other nonzero codes. The executor has no

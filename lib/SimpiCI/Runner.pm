@@ -5,16 +5,19 @@ use Moo;
 
 # ABSTRACT: Exact-checkout SimpiCI run supervisor
 
+use SimpiCI::Config;
 use SimpiCI::Event;
 use SimpiCI::Store;
 use Carp qw( croak );
+use Fcntl qw( LOCK_EX LOCK_NB );
 use File::Which qw( which );
 use IO::Select;
+use JSON::MaybeXS;
 use Path::Tiny qw( path );
 use POSIX qw( WNOHANG setpgid strftime );
 use Scalar::Util qw( blessed );
 use Time::HiRes qw( sleep time );
-use Types::Standard qw( CodeRef Int InstanceOf );
+use Types::Standard qw( ArrayRef CodeRef HashRef Int InstanceOf Str );
 use namespace::autoclean;
 
 has store => (
@@ -51,6 +54,50 @@ has _stopped_by => (
   init_arg => undef,
 );
 
+# Settings of a repository for the executor. Without them the executor has
+# its own defaults, and is not told of them at all.
+has jobs_dir => (
+  is        => 'ro',
+  isa       => Str,
+  predicate => 1,
+);
+
+has docker_phases => (
+  is        => 'ro',
+  isa       => ArrayRef[Str],
+  predicate => 1,
+);
+
+has secret_phases => (
+  is        => 'ro',
+  isa       => ArrayRef[Str],
+  predicate => 1,
+);
+
+# What is brought up on the host before the executor and taken down after
+# it: name, up, down, phases and down_timeout.
+has environment => (
+  is        => 'ro',
+  isa       => HashRef,
+  predicate => 1,
+);
+
+# The name of an environment and the job directory become parts of paths.
+# They are held to the rules of the configuration, and so is the rest of an
+# environment.
+sub BUILD {
+  my ( $self ) = @_;
+
+  my $rules = $self->config_class;
+  croak __PACKAGE__.' invalid jobs_dir' if $self->has_jobs_dir && !$rules->jobs_dir_valid($self->jobs_dir);
+  return unless $self->has_environment;
+  my ( $rejection ) = $rules->repository_setting_rejections({ environment => $self->environment }, 'environment');
+  croak __PACKAGE__.' '.$rejection if defined $rejection;
+  croak __PACKAGE__.' environment needs a down_timeout'
+    unless defined $self->environment->{down_timeout};
+  return;
+}
+
 sub _build_runner_script {
   my ( $self ) = @_;
 
@@ -82,6 +129,12 @@ sub docker_timeout { 30 }
 # The class of what is run. Its constructor is where a commit is held to be
 # an object id and a clone URL to be one git reads as an address.
 sub event_class { 'SimpiCI::Event' }
+
+# The class with the rules of the settings of a repository.
+sub config_class { 'SimpiCI::Config' }
+
+# How often a run that waits for its environment looks again.
+sub environment_wait { 0.2 }
 
 sub run {
   my ( $self, $event, $assigned_run ) = @_;
@@ -181,23 +234,39 @@ sub _run {
       CICD_COMMIT     => $event->commit,
       CICD_WORKSPACE  => $workspace->stringify,
       CICD_EVENT_FILE => $event_file->stringify,
-      CICD_ROOT       => $workspace->child('.cicd')->stringify,
+      CICD_ROOT       => $workspace->child($self->jobs_dir // '.cicd')->stringify,
       GITHUB_WORKSPACE => $workspace->stringify,
-      SIMPICI_INSTANCE => $self->store->instance
+      SIMPICI_INSTANCE => $self->store->instance,
+      $self->_executor_settings,
     );
-    # Written before the executor starts and removed once none of its
-    # containers can be left: while it is there, some may be.
-    my $containers = $self->_containers_file($run);
-    $containers->parent->mkpath;
-    $containers->spew_utf8($self->container_label($run)."\n");
-    $result = $self->_execute(log => $log, timeout => $self->timeout, run => $run,
-      environment => { %ENV, %environment }, directory => $workspace->stringify,
-      name => 'the executor', command => [ $self->runner_script->stringify ]);
-    $self->_settle_containers($run, $result);
+    my $timeout = $self->timeout;
+    my $held;
+    if ($self->has_environment) {
+      ( $held, $result ) = $self->_environment_up($run, $event, $log);
+      # up and the executor share the limit of the run.
+      $timeout = $held->{deadline} - time if $held && $held->{deadline};
+    }
+    if ($result->{exit_code} == 0 && $self->has_environment && $timeout <= 0) {
+      $result = { exit_code => 124, timed_out => 1 };
+    } elsif ($result->{exit_code} == 0) {
+      # Written before the executor starts and removed once none of its
+      # containers can be left: while it is there, some may be.
+      my $containers = $self->_containers_file($run);
+      $containers->parent->mkpath;
+      $containers->spew_utf8($self->container_label($run)."\n");
+      $result = $self->_execute(log => $log, timeout => $timeout, run => $run,
+        environment => { %ENV, %environment }, directory => $workspace->stringify,
+        name => 'the executor', command => [ $self->runner_script->stringify ]);
+      $self->_settle_containers($run, $result);
+    }
+    # After every up that was started, whatever ended the run: a signal of
+    # the supervisor is passed on once the environment is down.
+    $self->_release_environment($held, $log);
   }
   my $finished = time;
   $report->{state} = $result->{timed_out} ? 'timed_out'
     : $result->{signal} ? 'signalled'
+    : $result->{failed} ? 'failed'
     : $result->{exit_code} == 0 ? 'success'
     : $result->{exit_code} == 78 ? 'skipped' : 'failed';
   $report->{exit_code} = $result->{exit_code};
@@ -216,6 +285,191 @@ sub _run {
     or $failure = __PACKAGE__.' cannot report run '.$run.': '.$self->_reason($@);
   warn $failure."\n" if defined $failure;
   return ( { $report->%* }, $failure );
+}
+
+# The settings of the executor this runner was given, and only those.
+sub _executor_settings {
+  my ( $self ) = @_;
+
+  my $environment = $self->environment;
+  return (
+    $self->has_jobs_dir ? ( SIMPICI_JOBS_DIR => $self->jobs_dir ) : (),
+    $self->has_docker_phases ? ( SIMPICI_DOCKER_PHASES => join ' ', $self->docker_phases->@* ) : (),
+    $self->has_secret_phases ? ( SIMPICI_SECRET_PHASES => join ' ', $self->secret_phases->@* ) : (),
+    $environment ? (
+      SIMPICI_ENVIRONMENT_DIR    => $self->environment_directory->stringify,
+      SIMPICI_ENVIRONMENT_PHASES => join(' ', $environment->{phases}->@*),
+    ) : (),
+  );
+}
+
+#### Environment
+
+# Below the state root and outside public/: the lock that is held from up to
+# the end of down, the marker that names the run while the environment may
+# be up, and the directory up hands to the jobs.
+sub _environment_path {
+  my ( $self, $suffix ) = @_;
+
+  return $self->store->root->absolute->child('environments',
+    $self->environment->{name}.( $suffix // '' ));
+}
+
+sub environment_directory { $_[0]->_environment_path }
+
+sub _environment_lock { $_[0]->_environment_path('.lock') }
+
+sub _environment_marker { $_[0]->_environment_path('.json') }
+
+# The open lock, or nothing if another process holds it. Croaks if it cannot
+# be asked.
+sub _try_environment_lock {
+  my ( $self ) = @_;
+
+  my $file = $self->_environment_lock;
+  $file->parent->mkpath;
+  my $lock = $file->opena_raw;
+  return $lock if flock($lock, LOCK_EX | LOCK_NB);
+  croak __PACKAGE__.' cannot lock environment '.$self->environment->{name}.': '.$!
+    unless $!{EWOULDBLOCK} || $!{EAGAIN} || $!{EINTR};
+  return;
+}
+
+# What the marker says of the run that brought the environment up. A marker
+# that cannot be read still marks the environment as up.
+sub _marker_fields {
+  my ( $self ) = @_;
+
+  my $fields = eval { JSON::MaybeXS->new->decode($self->_environment_marker->slurp_utf8) };
+  return {} unless ref $fields eq 'HASH';
+  return { map { $_ => $fields->{$_} } grep { defined $fields->{$_} && !ref $fields->{$_} }
+    qw( run repository ref commit ) };
+}
+
+# Brings the environment up for a run. Returns what is held, and the result
+# of what was done: an exit code of 0 if up succeeded. What is held is
+# released by _release_environment, which takes the environment down again
+# if up was started.
+sub _environment_up {
+  my ( $self, $run, $event, $log ) = @_;
+
+  my $name = $self->environment->{name};
+  my $lock = $self->_try_environment_lock;
+  unless ($lock) {
+    $log->append_utf8(__PACKAGE__.' environment '.$name.' is in use by another run; waiting for it'."\n");
+    until ($lock = $self->_try_environment_lock) {
+      my $stop = $self->_stop_signal;
+      return ( undef, $self->_stopped($stop) ) if defined $stop;
+      sleep $self->environment_wait;
+    }
+  }
+  my $held = { lock => $lock };
+  # Its lock could be taken, so the run it names is over: it ended without
+  # taking the environment down.
+  if ($self->_environment_marker->is_file) {
+    my $fields = $self->_marker_fields;
+    my $failure = $self->_take_down($fields, $log);
+    return ( $held, { exit_code => $failure->{exit_code}, failed => 1 } ) if $failure;
+  }
+  my $stop = $self->_stop_signal;
+  return ( $held, $self->_stopped($stop) ) if defined $stop;
+  my $directory = $self->environment_directory;
+  $directory->remove_tree({ safe => 0 }) if -e $directory;
+  $directory->mkpath;
+  chmod 0700, $directory->stringify or croak __PACKAGE__.' cannot create '.$directory.': '.$!;
+  my %fields = ( run => $run, repository => $event->repository, ref => $event->ref,
+    commit => $event->commit );
+  $self->store->write_json('environments/'.$name.'.json', { %fields,
+    started_at => $self->_timestamp(time) });
+  $held->{fields} = \%fields;
+  $held->{deadline} = time + $self->timeout;
+  my $result = $self->_execute(log => $log, timeout => $self->timeout,
+    name => 'environment up', command => [ $self->environment->{up}->@* ],
+    directory => $directory->stringify, environment => $self->_environment_variables(\%fields));
+  return ( $held, $result ) if $result->{exit_code} == 0 || $result->{stopped};
+  $log->append_utf8(__PACKAGE__.' environment '.$name.' up '.$self->_ending($result, $self->timeout)."\n");
+  return ( $held, $result->{timed_out} || $result->{signal} ? $result : { %$result, failed => 1 } );
+}
+
+# Takes the environment down if up was started, and lets go of it.
+sub _release_environment {
+  my ( $self, $held, $log ) = @_;
+
+  return unless $held;
+  $self->_take_down($held->{fields}, $log, 1) if $held->{fields};
+  close $held->{lock};
+  return;
+}
+
+# Runs down for the run of the fields, and returns nothing if it succeeded.
+# Then the directory and the marker are removed; otherwise both stay, and the
+# result of down is returned.
+sub _take_down {
+  my ( $self, $fields, $log, $own ) = @_;
+
+  my $name = $self->environment->{name};
+  $log->append_utf8(__PACKAGE__.' environment '.$name.' was left up by run '
+    .( $fields->{run} // '?' ).' and is taken down'."\n") unless $own;
+  my $directory = $self->environment_directory;
+  $directory->mkpath;
+  my $limit = $self->environment->{down_timeout};
+  my $result = $self->_execute(log => $log, timeout => $limit, unstoppable => 1,
+    name => 'environment down', command => [ $self->environment->{down}->@* ],
+    directory => $directory->stringify, environment => $self->_environment_variables($fields));
+  unless ($result->{exit_code} == 0 && !$result->{signal}) {
+    my $reason = 'environment '.$name.' down '.$self->_ending($result, $limit).'; it stays marked as up';
+    $log->append_utf8(__PACKAGE__.' '.$reason."\n");
+    warn __PACKAGE__.' '.$reason."\n";
+    return $result;
+  }
+  $directory->remove_tree({ safe => 0 });
+  $self->_environment_marker->remove;
+  return;
+}
+
+# The environment of up and down: that of the supervisor, the run they are
+# for, and where up hands over to the jobs.
+sub _environment_variables {
+  my ( $self, $fields ) = @_;
+
+  return {
+    %ENV,
+    ( map { defined $fields->{$_} ? ( 'CICD_'.uc($_) => $fields->{$_} ) : () }
+      qw( repository ref commit ) ),
+    defined $fields->{run} ? ( CICD_RUN_NUMBER => $fields->{run} ) : (),
+    SIMPICI_ENVIRONMENT_DIR => $self->environment_directory->stringify,
+  };
+}
+
+# How a command ended that did not succeed, in words.
+sub _ending {
+  my ( $self, $result, $limit ) = @_;
+
+  return $result->{timed_out} ? 'was not over within '.$limit.' s'
+    : $result->{signal} ? 'was ended by signal '.$result->{signal}
+    : 'exited with '.$result->{exit_code};
+}
+
+sub take_down_stale_environment {
+  my ( $self ) = @_;
+
+  croak __PACKAGE__.' has no environment' unless $self->has_environment;
+  return unless $self->_environment_marker->is_file;
+  # Held by a run that is still going: nothing is stale.
+  my $lock = $self->_try_environment_lock // return;
+  my $failure;
+  if ($self->_environment_marker->is_file) {
+    my $fields = $self->_marker_fields;
+    my $run = $fields->{run} // '';
+    # Down is written to the log of the run that brought the environment up.
+    my $log = $run =~ /\A[1-9][0-9]*\z/
+      ? $self->store->root->absolute->child('public', 'runs', $run.'.log')
+      : $self->_environment_path('.log');
+    $log->parent->mkpath;
+    $failure = $self->_take_down($fields, $log);
+  }
+  close $lock;
+  return $failure;
 }
 
 sub end_by {
@@ -251,8 +505,9 @@ sub _execute {
   my ( $self, %arg ) = @_;
 
   my @command = $arg{command}->@*;
-  # A run that was told to end starts no further command.
-  my $stop = $self->_stop_signal;
+  # A run that was told to end starts no further command, except the one
+  # that is to be made however it ended: that one ends by its limit alone.
+  my $stop = $arg{unstoppable} ? undef : $self->_stop_signal;
   return $self->_stopped($stop) if defined $stop;
   # The writing end of the first pipe is held by this process alone. Its end
   # closes the pipe, whatever ended it, and that is how the watcher in the
@@ -309,7 +564,7 @@ sub _execute {
   my $deadline = time + $arg{timeout};
   my ( $waited, $ended_for );
   while (($waited = waitpid($pid, WNOHANG)) == 0) {
-    $stop = $self->_stop_signal;
+    $stop = $arg{unstoppable} ? undef : $self->_stop_signal;
     if (defined $stop || time >= $deadline) {
       $ended_for = $stop // 'timeout';
       $self->_terminate($pid);
@@ -577,9 +832,10 @@ L</Containers of a run> describe. The methods follow them.
 C<public/runs/E<lt>runE<gt>.log> below the store root is what the commands
 of a run printed, standard output and standard error together and
 unfiltered. It is published: by a local C<simpicid> as it stands, by a
-worker through its dispatcher. The runner adds two lines of its own to it,
-that a run was stopped and that a command could not be started, see L</run>
-and L</Ending a run>. Neither names the store root, a file of the
+worker through its dispatcher. The runner adds lines of its own to it: that
+a run was stopped and that a command could not be started, see L</run> and
+L</Ending a run>, and what became of an environment, see L</Environments>.
+None names the store root, a file of the
 installation or a line of one, and the checkout is initialised quietly for
 the same reason: git would say where it made the repository.
 
@@ -672,6 +928,79 @@ and the file stays: it names a run whose containers may still be there.
 C<run> never looks for the files of other runs; L<SimpiCI::Worker> does
 before each claim.
 
+=head2 Environments
+
+A runner with an L</environment> brings it up on the host before the
+executor of a run and takes it down after it, whatever ended the run. The
+files of an environment are below the store root, outside F<public/>:
+
+  environments/NAME.lock   held from before up to the end of down
+  environments/NAME.json   the marker: the run that brought it up
+  environments/NAME/       the handover directory, mode 0700
+
+=over 4
+
+=item *
+
+The lock is taken first. Held by another run, of this runner or of another
+one with an environment of the same name, the run waits for it, with the line
+
+  SimpiCI::Runner environment NAME is in use by another run; waiting for it
+
+in its log. A stop signal ends the wait, and the run is C<signalled>. The
+time it waited does not count against L</timeout>.
+
+=item *
+
+A marker that is there although the lock could be taken names a run that
+ended without taking the environment down. C<down> is run for it first, with
+the line
+
+  SimpiCI::Runner environment NAME was left up by run N and is taken down
+
+If that C<down> fails, the run is C<failed> with its exit code, and neither
+C<up> nor the executor is started.
+
+=item *
+
+Then the handover directory is made anew and empty, the marker is written
+and C<up> is started in that directory, with the environment of the
+supervisor and C<CICD_REPOSITORY>, C<CICD_REF>, C<CICD_COMMIT>,
+C<CICD_RUN_NUMBER> and C<SIMPICI_ENVIRONMENT_DIR>, the path of the handover
+directory. Its output goes to the log of the run. C<up> and the executor
+share L</timeout>: the executor gets what C<up> left of it. An C<up> that
+exits with anything but 0 is the state C<failed> with its exit code, 78
+included; one that is not over within the limit is C<timed_out>. In either
+case the executor is not started.
+
+=item *
+
+The executor is told the handover directory as C<SIMPICI_ENVIRONMENT_DIR>
+and the phases of the environment as C<SIMPICI_ENVIRONMENT_PHASES>; the jobs
+of those phases see the directory read-only under F</environment>.
+
+=item *
+
+After every C<up> that was started, C<down> runs with the same environment,
+however the run ended: after a failing or timed-out C<up> or executor and
+after a stop signal as well. A stop signal does not end C<down>; only its
+C<down_timeout> does, and the signal is passed on after it. A C<down> that
+succeeds removes the handover directory and the marker. One that does not is
+logged and warned as
+
+  SimpiCI::Runner environment NAME down exited with 1; it stays marked as up
+
+and the marker stays, so the next run of the environment, or
+L</take_down_stale_environment>, runs C<down> again. The run keeps the result
+of its jobs.
+
+=back
+
+A supervisor that is killed with C<KILL> takes nothing down; its marker
+stays for the next run. C<up> and C<down> should therefore be safe to run
+again, and C<down> safe to run for an environment that is partly up or not
+at all.
+
 =head1 ATTRIBUTES
 
 =head2 store
@@ -680,12 +1009,40 @@ The L<SimpiCI::Store> of the runs. Required.
 
 =head2 timeout
 
-The seconds the executor of a run may take. Defaults to 3600.
+The seconds the executor of a run may take, together with C<up> of an
+L</environment>. Defaults to 3600.
 
 =head2 runner_script
 
 The executor. Defaults to C<bin/simpici-executor> below the current
 directory, or else to the C<simpici-executor> found in C<PATH>.
+
+=head2 jobs_dir
+
+The directory of the checkout the jobs come from, told to the executor as
+C<SIMPICI_JOBS_DIR> and in C<CICD_ROOT>. Without it the executor takes
+F<.cicd>. Held to L<SimpiCI::Config/jobs_dir_valid>.
+
+=head2 docker_phases
+
+A list of phases, told to the executor as C<SIMPICI_DOCKER_PHASES>: those
+that get the container engine socket. Without it the executor has its
+default.
+
+=head2 secret_phases
+
+A list of phases, told to the executor as C<SIMPICI_SECRET_PHASES>: those
+that get the secret file of their phase. Without it the executor has its
+default.
+
+=head2 environment
+
+  environment => { name => 'ocp', up => ['/usr/local/libexec/ocp-up'],
+    down => ['/usr/local/libexec/ocp-down'], phases => ['test'], down_timeout => 900 }
+
+What is brought up for each run, see L</Environments>. Held to
+L<SimpiCI::Config/repository_setting_rejections>; C<down_timeout> is
+required here, the daemon puts in its default.
 
 =head2 stop_requested
 
@@ -783,6 +1140,31 @@ C<TERM>.
 Croaks with C<lost> and the command if the way a command ended cannot be
 read, as in a process that ignores C<SIGCHLD>: the report then stays at
 C<running>, because there is no result to publish.
+
+=head2 take_down_stale_environment
+
+  my $failure = $runner->take_down_stale_environment;
+
+Runs C<down> for an environment that a run left marked as up, if no run
+holds its lock, as the next run would before its C<up>. Its output is
+appended to the log of the run the marker names. Returns nothing if there
+was nothing to take down or C<down> succeeded, and the result of C<down>
+otherwise; the marker then stays. Croaks for a runner without an
+L</environment>.
+
+=head2 environment_directory
+
+Returns the handover directory of the L</environment>.
+
+=head2 environment_wait
+
+Returns 0.2, the seconds between two attempts to take the lock of an
+environment that another run holds.
+
+=head2 config_class
+
+Returns L<SimpiCI::Config>, the class with the rules the settings of a
+runner are held to.
 
 =head2 event_class
 
