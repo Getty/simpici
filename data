@@ -1,0 +1,65 @@
+---
+class: standard
+completed: 2026-12-12T23:12:52Z
+created: 2026-12-10T02:34:25Z
+id: 40
+priority: medium
+started: 2026-12-12T20:59:45Z
+status: done
+tags:
+- daemon
+- executor
+- feature
+- escalated-from:kubernetes-ocp#498
+title: 'A dedicated simpicid instance for a test environment: job directory, environment
+  and timeout per repository'
+updated: 2026-12-12T23:12:52Z
+---
+
+Decided with the maintainer on 2026-12-10. First use case: kubernetes-ocp k498.
+
+GOAL: next to the normal SimpiCI server runs a second simpicid instance (for OCP it is named "ocp") that waits only for specific repositories and, for them, brings up a real test environment (Proxmox VMs), runs the jobs against it and takes the environment down again afterwards. The normal server stays unchanged and never sees these jobs. No fork, no separate launcher: the same simpicid, with new optional settings per repository. A configuration that does not use them behaves exactly as before.
+
+MISSING TODAY:
+1. A job directory per repository instead of the fixed .cicd (hard-coded in the executor, "Build the effective .cicd"). The environment job then lives in e.g. .cicd-ocp/ and the normal server never reads it.
+2. An environment per repository: one command to bring it up, one to take it down, run on the host, outside the job container. The environment credentials (Proxmox API token) stay on the host; the job only receives what the up command outputs (hosts, SSH key, variables). Exclusive: one run at a time per environment. Taken down after failure, signal or a daemon crash as well (cleaned up on restart, like orphaned containers today).
+3. A timeout per repository (global today; a lab run takes hours).
+4. Docker socket and environment values outside build/publish: today only build/publish get the socket and only publish/deploy get the env file from SIMPICI_SECRETS_DIR. The lab job needs both in a phase that is not called publish.
+
+TRIGGER: polling (git ls-remote per interval) is enough; a run takes hours, a minute of latency does not matter. Webhooks stay out of scope, as in the forge-integration design (they need a public endpoint with signature checks and TLS, and polling would still be needed for missed hooks).
+
+OPEN FOR THE DESIGN: names of the settings; whether the environment is local-mode only or later also routed to matching workers by the dispatcher; the format of the handover from the up command to the job.
+
+DONE: a simpicid instance with an environment for one repository brings it up for a run and reliably down afterwards, with tests; an instance without these settings behaves as before.
+
+2026-12-10, maintainer: the polling interval must be settable per repository too (point 3 becomes timeout AND interval per repository), e.g. every 5 minutes for the lab repository, so that many repositories on GitHub are not polled every minute. Option for later, not part of this card: check a GitHub ref through the REST API with a token and ETag (If-None-Match); a 304 answer does not count against the primary rate limit (GitHub docs, best practices for the REST API). The Events API is no alternative for a trigger: GitHub documents its latency as 30 seconds to 6 hours.
+
+2026-12-12 20:59 DESIGN (2026-12-12, chosen by the orchestrating agent, not the maintainer; built on today's Bash executor because the k33 port is not merged):
+
+Repository entry keys (simpicid configuration, repositories[]), all optional; an entry without them behaves exactly as before:
+- jobs_dir: the job directory in the checkout, one path component (no "/", no "..", not starting with "-"), default ".cicd". A jobs_dir that is a symlink is refused. Executor host setting SIMPICI_JOBS_DIR (default .cicd).
+- interval: seconds between two polls of this entry; the global interval stays the default and the pause of the loop. Due times are kept in memory: after a restart every entry is polled once.
+- timeout: seconds, overrides the global timeout for runs of this entry. Local mode: the runner of the entry. Dispatcher mode: the claim takes the timeout of the entry its grants come from.
+- docker_phases: list of phases whose jobs get the Docker socket, default ["build","publish"]. Executor host setting SIMPICI_DOCKER_PHASES (whitespace list).
+- secret_phases: list of phases whose jobs get <phase>.env from SIMPICI_SECRETS_DIR, default ["publish","deploy"]. Executor host setting SIMPICI_SECRET_PHASES. The registry variables stay publish/deploy only. ("secrets" is taken by the dispatcher grants.)
+- environment: { "name": "...", "up": [argv], "down": [argv], "phases": [...], "down_timeout": seconds (default 900) }.
+  - up and down are argument lists, run directly on the host (no shell), never inside a container, with the working directory set to the handover directory, never the checkout. They get the simpicid environment plus CICD_REPOSITORY, CICD_REF, CICD_COMMIT, CICD_RUN_NUMBER and SIMPICI_ENVIRONMENT_DIR. The checkout path is not passed: candidate code does not run on the host.
+  - Handover: up writes files into SIMPICI_ENVIRONMENT_DIR, a private directory (0700) below the state root, outside public/. The executor mounts it read-only at /environment and sets CICD_ENVIRONMENT=/environment for the jobs of environment.phases (executor host settings SIMPICI_ENVIRONMENT_DIR and SIMPICI_ENVIRONMENT_PHASES). Nothing else of up reaches a job; a file such as /environment/env with NAME=VALUE lines is a convention for jobs to source, not parsed by SimpiCI. Output of up and down goes to the run log, so they must not print credentials.
+  - Order: checkout -> up -> executor -> down. up and the executor share the run timeout; down has its own down_timeout. down runs after every up that was started: success, failure, timeout, signal of the runner (down first, then the signal is passed on). A failed up ends the run failed with up's exit code, and down still runs.
+  - Exclusive: a lock file per environment name below the state root (flock), held from up to the end of down. A marker file names the run while the environment may be up. A marker whose lock can be taken is stale (its runner died): simpicid runs down for it at start, and before the next up. If that down fails, the marker stays and the run fails without up. The handover directory is removed after a successful down.
+- Local mode only for jobs_dir, docker_phases, secret_phases and environment: --check refuses them in dispatcher mode (routing environments to matching workers is a later card). interval and timeout work in both modes.
+- Executor: an unknown phase in a SIMPICI_*_PHASES list or an invalid SIMPICI_JOBS_DIR ends it with 64 before any provider runs. User-visible executor change: Changes entry plus tests; documented in docs/executor.md and deploy/README.md (worked example: the "ocp" instance with a Proxmox up/down).
+
+2026-12-12 21:11 Progress (simpici-worker): executor host settings SIMPICI_JOBS_DIR / SIMPICI_DOCKER_PHASES / SIMPICI_SECRET_PHASES / SIMPICI_ENVIRONMENT_DIR / SIMPICI_ENVIRONMENT_PHASES in place (docker argv with defaults verified identical to HEAD's executor), CICD_ENVIRONMENT reserved; config rules, per-entry runners and the interval loop written; Runner environment up/down in progress. Decisions of mine, nearest workable variants: (1) environment.phases is required (at least one phase); the executor refuses SIMPICI_ENVIRONMENT_DIR without SIMPICI_ENVIRONMENT_PHASES (64). (2) The symlink refusal applies when SIMPICI_JOBS_DIR is set; an unset jobs dir keeps today's behaviour byte-for-byte (a symlinked .cicd is still followed: drift, see next note). (3) environment name is [A-Za-z0-9][A-Za-z0-9_-]{0,63} (no dot: the name is part of <name>.lock/<name>.json/<name>/ below <root>/environments). (4) up/down argv[0] must be an absolute path. (5) Due times: every entry polled in a cycle is due at end-of-cycle + (its interval // global); the loop wakes at the latest after the global interval, so a config without per-entry intervals loops exactly as before and lease expiry keeps its one-interval bound. (6) A down that fails after the jobs keeps the run's result from the executor; the run log and stderr say so, the marker stays, and the next run of the environment retries down before up. (7) Lock waiting does not count against the run timeout; the shared up+executor budget starts at up. (8) simpici-dispatch leases for the longest timeout of the config (global or any entry) + 1800, so an entry timeout longer than the global one is not interrupted by its lease.
+
+2026-12-12 21:12 Also found (drift, outside k40): (a) a .cicd that is a symbolic link in the checkout is followed by the executor (cp -rp of .cicd/.), so candidate code can copy host files readable by the daemon account into /cicd of its jobs; with k40 the refusal holds only for a configured jobs_dir. Suggest a card on the simpici board: refuse a symlinked .cicd as well (user-visible executor change). (b) The report of a run whose runner died stays 'running' in local mode even after its stale environment was taken down at the next start; a card could mark such runs interrupted. (c) simpici --event (App::Run) knows nothing of per-repository settings; runs made by hand get no jobs_dir/environment.
+
+2026-12-12 21:58 Resumed the preserved partial implementation: inspected all seven modified production/documentation files and all five staged tests, then ran the five focused tests (98 tests, PASS). Added the required English k33 compatibility note and the dedicated  local-mode instance example to deploy/README.md. The example records isolated jobs_dir/poll interval/timeout, host-only Proxmox credentials, test-phase socket and handover, and restart teardown. Full prove -lr t/ is running; no design ruling has changed.
+
+2026-12-12 22:00 Correction to the prior progress note: the shell rendered the word ocp as command substitution, so that word is absent there. The required dedicated ocp local-mode instance example is present in deploy/README.md; no command was run by the documentation change and no repository data was exposed.
+
+2026-12-12 22:25 Ruling: the executor must not repeat the configured jobs_dir in its symbolic-link rejection. The documented host-setting contract says it names the variable rather than its value, and a job directory is configuration data. Change the line to name SIMPICI_JOBS_DIR only; cost if wrong is a less-specific local diagnostic, while retaining the value contradicts the error-disclosure rule.
+
+Complete: added validated per-repository jobs_dir, interval, timeout, Docker/secret phases and local environment lifecycle; added executor host validation and a dedicated English ocp deployment example; added the required k33 Bun-compatibility note. Verification: prove -lr t/ PASS (54 files, 2683 tests); bash t/action-runner.sh PASS; focused executor disclosure regression was RED then GREEN; git diff --cached --check PASS. Candidate is staged; no Changes edit or commit.
+
+2026-12-12 23:11 Committed 7e6f8e5c7afbbf59e955fc94f17c680a5beb5a7e. Verified: dzil test PASS (56 files, 2699 tests; t/release-changes_has_content.t skipped because it is release-candidate-only); git diff --cached --check PASS. The commit was not pushed.
