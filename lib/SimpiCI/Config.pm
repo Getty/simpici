@@ -20,6 +20,7 @@ sub setting_kinds {
     timeout              => 'seconds',
     ls_remote_timeout    => 'seconds',
     request_read_timeout => 'seconds',
+    poke_listen          => 'endpoint',
     runner               => 'text'
   );
 }
@@ -48,6 +49,14 @@ sub positive_integer {
   return defined $value && !ref $value && $value =~ /\A[1-9][0-9]*\z/ ? 1 : 0;
 }
 
+sub endpoint_valid {
+  my ( $class, $value ) = @_;
+
+  return unless defined $value && !ref $value;
+  my ( $address, $port ) = $value =~ /\A([A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?):([1-9][0-9]{0,4})\z/;
+  return defined $address && $port <= 65535 ? 1 : 0;
+}
+
 # Why a setting cannot be used, or nothing. Like the rules of SimpiCI::Event
 # it gives its reason and never the value: what stands in the wrong place of
 # a configuration may be a token.
@@ -65,6 +74,7 @@ sub setting_rejection {
     return;
   }
   return $kind eq 'seconds' ? ( $class->positive_integer($value) ? () : $name.' must be a positive integer' )
+    : $kind eq 'endpoint' ? ( $class->endpoint_valid($value) ? () : $name.' must be an address and port' )
     : $kind eq 'mode' ? ( defined $class->mode($config) ? ()
       : 'mode must be '.join(' or ', map { '"'.$_.'"' } $class->modes) )
     : ( !ref $value && length $value ? () : $name.' must be a nonempty string' );
@@ -219,6 +229,12 @@ without the setting), the limit of the executor of one run (3600), of
 reading the refs of one repository (60) and of reading one request of a
 worker (30). A JSON C<null> counts as a setting that is not there.
 
+=item C<poke_listen>
+
+Optional internal UDP C<address:port> for a relay poke receiver. Without it,
+C<simpicid> creates no socket and waits as it did before this setting. IPv6
+literals are not part of this small configuration format.
+
 =item C<runner>
 
 The path of the executor, a nonempty string. Whether there is an executable
@@ -326,6 +342,12 @@ or nothing if the setting names none of L</modes>.
 
 True for a number or a string of decimal digits that does not begin with 0,
 and for nothing else: not for 0, a fraction, a boolean or a list.
+
+=head2 endpoint_valid
+
+  my $usable = SimpiCI::Config->endpoint_valid('127.0.0.1:7480');
+
+True for an ASCII DNS name or IPv4 address and a port from 1 through 65535.
 
 =head2 phases
 

@@ -1,0 +1,14 @@
+services:
+  relay:
+    build:
+      context: ../..
+      dockerfile: Containerfile
+    image: simpici:relay-local
+    entrypoint: ["perl", "-Ilib", "bin/simpici-relay"]
+    command: ["--config", "/etc/simpici/relay.json"]
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ./relay.json:/etc/simpici/relay.json:ro
+      - ./secrets:/run/secrets:ro
+    restart: unless-stopped

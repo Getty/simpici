@@ -130,6 +130,10 @@ for my $mode (qw( local dispatcher )) {
     'the check itself finds nothing';
 }
 
+is errors({ root => "$root", poke_listen => 'not-an-address', repositories => [ repository() ] }),
+  ['SimpiCI::App::Eventd poke_listen must be an address and port'],
+  'a malformed internal poke listener is refused before the daemon starts';
+
 for my $example (qw( etc/simpici.example.json deploy/dispatcher/dispatcher.example.json
     etc/simpici.dispatcher.example.json )) {
   my $config = $json->decode(path($example)->slurp_utf8);
@@ -303,7 +307,7 @@ is errors({ repositories => [] }), [], 'in local mode the root has its default';
 is errors($_), [ 'SimpiCI::App::Eventd configuration must be an object' ], 'what is no object is no configuration'
   for [], $leak, undef, 17;
 is [ SimpiCI::Config->setting_names ],
-  [qw( mode root interval timeout ls_remote_timeout request_read_timeout runner )],
+  [qw( mode root interval timeout ls_remote_timeout request_read_timeout poke_listen runner )],
   'these are the settings, in the order they are reported';
 
 #### The entries of repositories

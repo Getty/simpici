@@ -8,6 +8,8 @@ use warnings;
 
 use Carp qw( croak );
 use Getopt::Long qw( GetOptionsFromArray );
+use IO::Select;
+use IO::Socket::INET;
 use JSON::MaybeXS;
 use List::Util qw( min );
 use Path::Tiny qw( path );
@@ -30,6 +32,10 @@ sub event_class { 'SimpiCI::Event' }
 sub poller_class { 'SimpiCI::Source::GitPoll' }
 
 sub runner_class { 'SimpiCI::Runner' }
+
+sub poke_socket_class { 'IO::Socket::INET' }
+
+sub poke_drain_limit { 64 }
 
 sub repository_keys {
   my ( $class ) = @_;
@@ -92,16 +98,23 @@ sub run {
   # When each entry is to be polled next. Kept in memory only: after a start
   # every entry is polled at once.
   my %due;
+  my $poke_socket = $class->open_poke_socket($config);
+  my ( %poke_pending, %poke_polled, $poke_warning_at );
   while (1) {
+    my $now = time;
+    $class->drain_pokes($poke_socket, $repositories, \%due, \%poke_pending, \%poke_polled,
+      \$poke_warning_at, $now) if $poke_socket;
     # First, so that no repository that hangs or cannot be read keeps it
     # back: a lease that ran out is seen in the next cycle, with or without
     # a worker that asks. It is the step every request of a worker takes.
     if ($dispatcher) {
       warn $class->interrupted_message($_) for $dispatcher->expire_leases;
     }
-    my $now = time;
+    $now = time;
     my @polled = grep { ( $due{$_} // $now ) <= $now } 0 .. $#$repositories;
+    my %polled_for_poke;
     for my $index (@polled) {
+      $polled_for_poke{$index} = delete $poke_pending{$index};
       my $repository = $repositories->[$index];
       my $poller = $class->poller_class->new(
         store      => $store,
@@ -131,18 +144,81 @@ sub run {
     # global interval: in dispatcher mode it ends the leases that ran out.
     my $ended = time;
     $due{$_} = $ended + ( $repositories->[$_]{interval} // $interval ) for @polled;
-    $class->wait_until(min($ended + $interval, values %due));
+    $poke_polled{$_} = $ended for grep { $polled_for_poke{$_} } @polled;
+    $class->wait_until(min($ended + $interval, values %due), $poke_socket);
   }
   return $status;
+}
+
+# A UDP socket is optional and only on the private network. Its input does
+# not carry an event or credentials: a valid packet makes the named entry due
+# and its normal Git poll remains the authority for the ref.
+sub open_poke_socket {
+  my ( $class, $config ) = @_;
+
+  my $listen = $config->{poke_listen} // return;
+  my ( $address, $port ) = $listen =~ /\A(.+):([0-9]+)\z/;
+  my $socket = $class->poke_socket_class->new(
+    LocalAddr => $address,
+    LocalPort => $port,
+    Proto     => 'udp',
+    ReuseAddr => 1,
+  );
+  croak __PACKAGE__.' cannot listen for pokes: '.$! unless $socket;
+  return $socket;
+}
+
+# Pokes are deliberately lossy and untrusted. They are syntactically checked
+# to keep a packet from turning into a log or a durable event, and each entry
+# has a ten-second poke interval even when a sender repeats a datagram.
+sub drain_pokes {
+  my ( $class, $socket, $repositories, $due, $pending, $polled, $warning_at, $now ) = @_;
+
+  my $select = IO::Select->new($socket);
+  my $remaining = $class->poke_drain_limit;
+  while ($remaining-- > 0 && $select->can_read(0)) {
+    my $from = recv($socket, my $packet, 513, 0);
+    next unless defined $from;
+    my $poke;
+    my $valid = length($packet) <= 512
+      && eval { $poke = JSON::MaybeXS->new->decode($packet); 1 }
+      && ref $poke eq 'HASH';
+    my ( $name, $ref ) = $valid ? $poke->@{qw( repository ref )} : ();
+    $valid = defined $name && !ref $name && !defined $class->event_class->name_rejection($name)
+      && defined $ref && !ref $ref && !defined $class->event_class->ref_rejection($ref);
+    my @entries = $valid ? grep { $repositories->[$_]{name} eq $name } 0 .. $#$repositories : ();
+    unless (@entries) {
+      $class->_warn_bad_poke($warning_at, $now);
+      next;
+    }
+    for my $index (@entries) {
+      next if $pending->{$index};
+      next if defined $polled->{$index} && $now - $polled->{$index} < 10;
+      $due->{$index} = $now;
+      $pending->{$index} = 1;
+    }
+  }
+  return;
+}
+
+sub _warn_bad_poke {
+  my ( $class, $warning_at, $now ) = @_;
+
+  return if defined $$warning_at && $now - $$warning_at < 60;
+  $$warning_at = $now;
+  warn "simpicid: ignored malformed or unknown poke\n";
+  return;
 }
 
 # The one place the daemon waits between two cycles. It may return early: an
 # entry that is not due yet is not polled for it.
 sub wait_until {
-  my ( $class, $deadline ) = @_;
+  my ( $class, $deadline, $poke_socket ) = @_;
 
   my $left = $deadline - time;
-  sleep $left if $left > 0;
+  return unless $left > 0;
+  return sleep $left unless $poke_socket;
+  IO::Select->new($poke_socket)->can_read($left);
   return;
 }
 
@@ -405,6 +481,23 @@ polls every entry. A run in local mode delays the entries after it:
 an interval is the least time between two polls, not a schedule.
 
 The wait is L</wait_until>, the one place the loop waits.
+
+=head2 Relay pokes
+
+An optional C<poke_listen> configuration setting binds an internal UDP
+C<address:port>. A relay packet is a JSON object no larger than 512 bytes with
+C<repository> and C<ref>. The repository names one or more configured entries;
+the ref is held to the normal canonical native-ref rule. The packet never
+becomes an event and no webhook body crosses this boundary: it makes matching
+entries due so that their ordinary C<git ls-remote> decides what changed.
+
+A valid poke can poll an entry at most once in ten seconds. A malformed packet
+or unknown repository is dropped; together they write at most one fixed log
+line per minute. One pass drains at most 64 datagrams before normal repository
+polling and dispatcher lease processing continue; what remains wakes the next
+pass. Pokes are intentionally unauthenticated on the internal network: a
+forged one costs at most a rate-limited Git poll. Without C<poke_listen>, the
+daemon creates no socket and its scheduling behaviour is unchanged.
 
 =head2 Environments
 
@@ -777,11 +870,11 @@ configuration the daemon cannot start with.
 
 =head2 wait_until
 
-  SimpiCI::App::Eventd->wait_until($deadline);
+  SimpiCI::App::Eventd->wait_until($deadline, $optional_poke_socket);
 
-Waits until the epoch time given, or returns at once if it has passed.
-L</run> waits nowhere else between two cycles. It may return early: the next
-cycle polls only the entries that are due, and waits again.
+Waits until the epoch time given, or returns at once if it has passed. With a
+poke socket it returns early when a datagram arrives; L</run> drains it and
+makes matching entries due. Without one it sleeps as before.
 
 =head2 runner_settings
 

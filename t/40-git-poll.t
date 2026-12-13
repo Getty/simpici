@@ -75,4 +75,9 @@ is [sort map { $_->{run} } @$mirror_reports], [1, 2],
   'same tag through second clone URL reuses existing run';
 is $mirror_poller->poll, [], 'mirror polling stays idle when unchanged';
 
+is( SimpiCI::Source::GitPoll->ref_matches('refs/heads/lab/topic', ['refs/heads/lab/*']), 1,
+  'the shared ref matcher accepts a configured glob' );
+is( SimpiCI::Source::GitPoll->ref_matches('refs/tags/v1', ['refs/heads/*']), 0,
+  'and does not accept a ref outside it' );
+
 done_testing;

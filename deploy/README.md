@@ -53,6 +53,7 @@ the initial fetch is shallow.
 | `simpici` | `--event FILE`, optional `--root DIR`, `--timeout SECONDS`, `--runner FILE`, `--help`, `--man`; for the recorded tips of the poller `--config FILE` with `--state`, optional `--repository NAME`, or with `--repository NAME --forget REF` |
 | `simpicid` | `--config FILE`, optional `--once`, `--check`, `--runner FILE`, `--help`, `--man` |
 | `simpici-worker` | `--dispatcher USER@HOST`, `--root DIR`, optional `--once`, `--executor FILE` |
+| `simpici-relay` | `--config FILE`, optional `--check`, `--help`, `--man`; plain HTTP behind a TLS reverse proxy |
 | `simpici-dispatch` | `--config FILE`, `--worker NAME`; internal stdin JSON protocol |
 
 Executor overrides should be absolute paths: the native runner changes the
@@ -753,6 +754,15 @@ The daemon is stopped for it because a poll that is running may write the
 file back.
 
 ## 3. Daemon in a container
+
+For GitHub push latency without shortening the normal polling interval, use
+[the webhook relay example](relay/README.md). It terminates no TLS itself: a
+reverse proxy exposes it, while `simpicid` stays on the internal network with
+an optional `poke_listen` UDP address. A poke runs the regular Git poll; it
+carries no webhook body or commit. The relay's optional GitHub Events API poll
+can recover returned PushEvents on a best-effort basis; it is not a complete
+private/account audit feed. The daemon's normal Git interval remains the final
+missed-delivery backstop.
 
 The [Containerfile](../Containerfile) includes the Perl daemon, executor, Git
 and Docker CLI. It starts **no inner Docker daemon, SSH server or web server**.

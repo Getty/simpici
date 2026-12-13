@@ -1,0 +1,13 @@
+#!/usr/bin/env perl
+# PODNAME: simpici-relay
+# ABSTRACT: Receive GitHub webhooks and poke internal SimpiCI pollers
+use strict;
+use warnings;
+our $VERSION = '0.001';
+
+use SimpiCI::App::Relay;
+
+my $status = eval { SimpiCI::App::Relay->run(@ARGV) };
+exit $status if defined $status;
+print STDERR $@;
+exit 3;

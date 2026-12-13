@@ -40,6 +40,10 @@ config.yml
 /deploy/dispatcher/secrets/
 /deploy/dispatcher/ssh/
 /deploy/dispatcher/dispatcher.json
+
+# Private runtime files of the webhook relay
+/deploy/relay/secrets/
+/deploy/relay/relay.json
 # Claude Code — commit: skills/, agents/, hooks/, settings.json
 # Ignore: local overrides, credentials, session data
 .claude/*.local.*

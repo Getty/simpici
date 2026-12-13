@@ -127,12 +127,19 @@ sub _rejection {
 sub configured {
   my ( $self, $ref ) = @_;
 
-  my @patterns = ( $self->repository->{refs} // [] )->@*;
-  return 1 unless @patterns;
-  for my $pattern (@patterns) {
+  return $self->ref_matches($ref, $self->repository->{refs} // []);
+}
+
+# The pattern matching that git ls-remote applies to a ref list. The relay
+# uses the same rule for its configured routing entries.
+sub ref_matches {
+  my ( $class, $ref, $patterns ) = @_;
+
+  return 1 unless @$patterns;
+  for my $pattern (@$patterns) {
     # A pattern is held against the end of the name, from its start or from
     # a slash. One that is no expression matches nothing, as for git.
-    my $glob = $self->_glob($pattern);
+    my $glob = $class->_glob($pattern);
     my $tail = eval { qr{(?:\A|/)$glob\z}s } // next;
     return 1 if $ref =~ $tail;
   }
@@ -606,6 +613,14 @@ C<[...]> is a set of characters and a backslash takes the next character as
 it stands. C<refs/tags/*> therefore selects every tag, and C<main> selects
 C<refs/heads/main> as well as C<refs/tags/main>. Without configured refs
 every name is selected. Nothing is read for the answer.
+
+=head2 ref_matches
+
+  my $matches = SimpiCI::Source::GitPoll->ref_matches($ref, \@patterns);
+
+Applies the same C<git ls-remote> pattern rule as L</configured> to an explicit
+ref and pattern list. The relay uses it for repository/ref routing without
+constructing a poller or reading a remote. An empty list selects every ref.
 
 =head2 recorded
 

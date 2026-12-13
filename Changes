@@ -1,4 +1,8 @@
 {{$NEXT}}
+  - Add simpici-relay for GitHub webhooks: raw-body HMAC validation and ordered
+    routing send bounded UDP pokes to internal simpicid pollers; optional account
+    Events polling is a best-effort fallback. The daemon's own Git polling
+    remains authoritative and the final missed-delivery backstop.
   - Configure each repository with its own jobs directory, polling interval and
     run timeout, phase-specific Docker and secret-file access, and a host
     environment that reliably starts before and is torn down after every run.

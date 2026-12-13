@@ -18,9 +18,10 @@ shell script. No build-step YAML, matrix language or template inheritance.
 GitHub and Forgejo need only a small workflow to get started; the native
 **`simpicid`** can poll repositories instead.
 
-> **Current status:** The executor, native CLI, polling daemon, SSH worker and
-> GitHub/Forgejo action are available. Automatic branch-protection checks and
-> `.cicd/policy.json` are **agreed designs, not implemented features**.
+> **Current status:** The executor, native CLI, polling daemon, GitHub webhook
+> relay, SSH worker and GitHub/Forgejo action are available. Automatic branch
+> protection checks and `.cicd/policy.json` are **agreed designs, not
+> implemented features**.
 > Adding that file does not protect a run today.
 
 **Get started:** [Quickstart](#quickstart) · [GitHub](#github) · [Native daemon](#native-daemon)
@@ -36,6 +37,7 @@ GitHub and Forgejo need only a small workflow to get started; the native
 | Try `.cicd` in your current checkout | `simpici-executor` | Runs jobs from the existing working directory. |
 | Build a specific Git commit | `simpici --event …` | Creates a fresh, exact checkout and a native report. |
 | Run your own CI without hosted Actions | `simpicid --config …` | Polls configured refs and builds new revisions. |
+| Wake internal GitHub pollers without forwarding hooks | `simpici-relay` | Verifies pushes and sends bounded UDP pokes; `simpicid` still polls Git. |
 | Use GitHub or Forgejo Actions | The composite action | Uses the hosted runner's checkout and infrastructure. |
 | Build on a separate VM | Dispatcher + `simpici-worker` | Persists jobs; the worker retrieves them over restricted SSH. |
 
@@ -352,7 +354,10 @@ SimpiCI itself has no Dist::Zilla-specific matrix.
 ## Native daemon
 
 You do not need a hosted CI service. `simpicid` polls the refs you choose,
-detects new revisions and builds them using the shared executor.
+detects new revisions and builds them using the shared executor. For GitHub
+push latency with a long safety interval, the separate
+[`simpici-relay`](deploy/relay/README.md) verifies webhooks and wakes an internal
+UDP listener; the daemon still trusts only its own Git poll.
 
 From a SimpiCI checkout, with Perl and `cpanm` installed on the host:
 
@@ -684,6 +689,7 @@ a checkout:
 ```sh
 perl -Ilib bin/simpicid --help
 perl -Ilib bin/simpici --help
+perl -Ilib bin/simpici-relay --help
 ```
 
 The internals are deliberately small: event normalization, filesystem store,

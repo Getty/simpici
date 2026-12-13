@@ -1,0 +1,29 @@
+{
+  "listen": "0.0.0.0:8080",
+  "secret_file": "/run/secrets/webhook-secret",
+  "targets": {
+    "main": "simpicid-main:7480",
+    "ocp": "simpicid-ocp:7480"
+  },
+  "routes": [
+    {
+      "repository": "example/kubernetes-ocp",
+      "refs": ["refs/heads/lab"],
+      "target": "ocp",
+      "as": "example/kubernetes-ocp"
+    },
+    {
+      "repository": "example/*",
+      "refs": ["refs/heads/*", "refs/tags/*"],
+      "target": "main"
+    }
+  ],
+  "events": [
+    {
+      "account": "example",
+      "kind": "orgs",
+      "interval": 300
+    }
+  ],
+  "token_file": "/run/secrets/github-events-token"
+}

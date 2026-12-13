@@ -14,7 +14,7 @@ RUN groupadd --gid 990 simpici \
        --shell /bin/sh simpici \
   && usermod -p '*' simpici \
   && apt-get update \
-  && apt-get install -y --no-install-recommends ca-certificates git openssh-server \
+  && apt-get install -y --no-install-recommends ca-certificates git libssl-dev openssh-server \
   && rm -rf /var/lib/apt/lists/* \
   && mkdir -p /run/sshd
 

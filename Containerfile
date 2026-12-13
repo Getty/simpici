@@ -1,7 +1,7 @@
 FROM docker.io/library/perl:5.40-slim
 
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends ca-certificates docker.io git \
+  && apt-get install -y --no-install-recommends ca-certificates docker.io git libssl-dev \
   && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /opt/simpici
