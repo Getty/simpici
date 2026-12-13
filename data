@@ -1,0 +1,45 @@
+---
+claimed_at: 2026-12-13T02:28:13Z
+claimed_by: new-simpici-k40-k42-k41
+class: standard
+completed: 2026-12-13T02:28:18Z
+created: 2026-12-10T02:34:35Z
+id: 41
+priority: low
+started: 2026-12-13T01:41:11Z
+status: done
+tags:
+- daemon
+- github
+- feature
+- escalated-from:kubernetes-ocp#498
+title: Report the result of a run to GitHub as a commit status
+updated: 2026-12-13T02:28:18Z
+---
+
+Discussed with the maintainer on 2026-12-10. Use case: kubernetes-ocp k498 (test lab driven by a dedicated simpicid instance).
+
+The repository lives on GitHub. simpicid can already poll it (git ls-remote, GitHub URLs are accepted as clone_url), but does not report the result back: status reporting is designed only for Forgejo/Gitea (forge integration). Wanted: a commit status with its own context (e.g. "ocp-lab") through the GitHub status API, the token read from a private file like the other secrets.
+
+Not urgent: the lab starts without reporting back; results are in the SimpiCI report/viewer. Does not depend on k40, but belongs with it.
+
+2026-12-12 21:00 DESIGN (2026-12-12, chosen by the orchestrating agent, not the maintainer):
+
+- Per-repository key github_status: { "context": "ocp-lab", "token_file": "/etc/simpici/secrets/github-status-token", "repository": "owner/name" (optional, derived from a github.com clone URL otherwise), "api_url": "https://api.github.com" (optional, for GitHub Enterprise), "target_url": optional link template with {run} }.
+- Local mode only. Dispatcher mode is the outbox of the forge-integration design and stays out of this card; --check refuses github_status in dispatcher mode.
+- Posted by the native run path: pending ("run N started") when the run starts, the final state after the run, after an environment's down (k40). Mapping as in the forge design: success -> success; skipped -> success with the description "skipped"; failed -> failure; timed_out and signalled -> error.
+- Token: a fine-grained personal access token with "Commit statuses: read and write" on the repository (a classic token with repo:status works too), one line in a private file, read at every post so it can be rotated without a restart. Never on a command line, in a log, a report or the environment of a job. GitHub App installation tokens: later card.
+- A failed post never changes the state of the run: one log line with the HTTP status and the context, nothing of the token or the answer body. The final status is tried up to three times with a short backoff; no durable outbox in local mode.
+- HTTPS: HTTP::Tiny with IO::Socket::SSL, as introduced by k42. --check: missing context, unreadable token file, a repository that cannot be derived; messages name the entry, never the token or its path.
+
+2026-12-13 01:45 Read the full card, executor contract, Config, Eventd, Runner lifecycle (including k40 environment down), poller caller, and k42 HTTP/TLS implementation/tests. Implementation boundary: Config/Eventd validate and inject local-only github_status; Runner posts pending after initial report and final only after environment down, without putting the token or setting into executor environment/report. GitHub create-status endpoint confirmed as POST /repos/{owner}/{repo}/statuses/{sha}, success HTTP 201.
+
+2026-12-13 01:56 TDD progress: configuration test first failed 13/72 assertions for the absent setting, then passed 72/72 after Config/Eventd validation, local-only admission and runner injection. Lifecycle test first failed all 5 subtests for absent posts, then passed 5 subtests / 29 assertions after Runner posting. Targeted adjacent suite is green: 13 files, 634 tests (Runner 30-37, poll 40, config 46/51-53).
+
+Implemented local per-repository github_status reporting: validated required context/token file, optional explicit or github.com-derived repository, HTTPS API URL and {run} target; dispatcher mode refuses it. Runner posts pending once and final after environment down, maps all native terminal states, rereads the token per attempt, retries final at most three times, keeps failures best-effort with bounded status/context-only log lines, and never passes the token/config to reports or executor environment. Added runtime/config regression coverage and current-behavior docs. Final targeted verification: 14 files, 694 tests passed; git diff --check clean; modified POD syntax clean. Full repository suite intentionally left to the main reviewer.
+
+2026-12-13 02:15 Independent review follow-up started. Verified all three findings against the current diff: api_url authority admits query/fragment delimiters, github.com derivation omits explicit HTTP/SSH ports, and executor.md's general runner-log wording needs a context exception. Fixes remain limited to Config tests/derivation/validation and the log-boundary wording.
+
+Independent review fixes applied. RED: 4/79 config assertions failed for explicit github.com HTTP/SSH ports and api_url query/fragment acceptance. After excluding query/fragment in the HTTPS authority, only the two port cases remained red; after adding exact github.com optional-port derivation, all 79 passed, including a github.com.example rejection. executor.md now states that failed status lines may include the public configured context while token, token_file path and response body never appear. Focused verification: 5 files, 890 tests passed; git diff --check clean. Full suite remains for the main reviewer.
+
+2026-12-13 02:28 Committed 05347bd (Runner: report local GitHub commit statuses (k41)).
