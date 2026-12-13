@@ -386,14 +386,22 @@ the complete plan.
   the worker to the dispatcher.
 - Native local logs are written unfiltered and kept. Removing private fields
   from a report JSON is not log redaction.
+- A repository entry in local mode may configure `github_status`. Its native
+  runner posts `pending` when the run starts and the final result after the
+  optional environment is down. The token is read from its private file for
+  every request and is passed neither to the executor nor to a job. A failed
+  post changes no run state; final posts have three attempts and local mode
+  has no durable status outbox. Dispatcher mode refuses this setting.
 - A log is the output of git and of the executor. The lines the native
-  runner, the worker and the dispatcher add to it are fixed phrases that name
-  no path of the state root, no file or line of the installation and no
-  value: `SimpiCI::Runner run <run> stopped by signal <signal>`,
-  `SimpiCI::Runner cannot start git: <reason>` or `cannot start the
-  executor: <reason>` for a command that could not be started (exit `126`),
-  `SimpiCI::Worker run <run> aborted: <reason>` and
-  `SimpiCI::Dispatcher log of run <run> withheld: ...`. The checkout is made
+  runner, the worker and the dispatcher add to it name no path of the state
+  root and no file or line of the installation: `SimpiCI::Runner run <run>
+  stopped by signal <signal>`, `SimpiCI::Runner cannot start git: <reason>`
+  or `cannot start the executor: <reason>` for a command that could not be
+  started (exit `126`), `SimpiCI::Worker run <run> aborted: <reason>` and
+  `SimpiCI::Dispatcher log of run <run> withheld: ...`. A failed GitHub
+  status post also names its configured context beside the HTTP status; the
+  context is a public status label, not a credential. That line never names
+  the token, its `token_file` path or the response body. The checkout is made
   with `git init --quiet`, which would otherwise print its path. What the
   tools themselves print is not looked at: `git fetch` names the clone URL,
   and an error of git, of the container runtime or of a job can name a path

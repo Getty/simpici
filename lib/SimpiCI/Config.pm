@@ -85,13 +85,15 @@ sub phases { qw( prepare build test package publish deploy ) }
 
 # The settings of an entry of "repositories" beside what names and selects
 # the repository, in the order they are checked and reported.
-sub repository_setting_names { qw( jobs_dir interval timeout docker_phases secret_phases environment ) }
+sub repository_setting_names { qw( jobs_dir interval timeout docker_phases secret_phases environment github_status ) }
 
 # Those of them that only a local run can follow: the executor of a worker is
 # not told of them.
-sub local_repository_settings { qw( jobs_dir docker_phases secret_phases environment ) }
+sub local_repository_settings { qw( jobs_dir docker_phases secret_phases environment github_status ) }
 
 sub environment_keys { qw( name up down phases down_timeout ) }
+
+sub github_status_keys { qw( context token_file repository api_url target_url ) }
 
 # The job directory as the executor takes it in SIMPICI_JOBS_DIR.
 sub jobs_dir_valid {
@@ -125,6 +127,7 @@ sub repository_setting_rejections {
   }
   return $class->_phases_rejection($name, $value, 0) if $name eq 'docker_phases' || $name eq 'secret_phases';
   return $class->_environment_rejections($value) if $name eq 'environment';
+  return $class->_github_status_rejections($repository, $value) if $name eq 'github_status';
   return $name.' is no setting of a repository';
 }
 
@@ -155,6 +158,63 @@ sub _environment_rejections {
   push @rejections, 'environment down_timeout must be a positive integer'
     if defined $environment->{down_timeout} && !$class->positive_integer($environment->{down_timeout});
   return @rejections;
+}
+
+sub _github_status_rejections {
+  my ( $class, $repository, $status ) = @_;
+
+  return 'github_status must be an object' unless ref $status eq 'HASH';
+  my @rejections;
+  my $context = $status->{context};
+  push @rejections, 'github_status context is required'
+    unless defined $context && !ref $context && length $context && $context !~ /[\x00-\x1f\x7f]/;
+  push @rejections, 'github_status token_file must name a readable one-line token file'
+    unless defined $class->github_status_token($status->{token_file});
+  push @rejections, 'github_status repository must be owner/name or derivable from a github.com clone_url'
+    unless defined $class->github_repository($status->{repository}, $repository->{clone_url});
+  my $api_url = $status->{api_url};
+  push @rejections, 'github_status api_url must be an HTTPS URL'
+    if defined $api_url && ( ref $api_url || $api_url !~ m{\Ahttps://[^/\@?#\x00-\x20\x7f]+(?:/[^?#\x00-\x20\x7f]*)?\z} );
+  my $target_url = $status->{target_url};
+  push @rejections, 'github_status target_url must be a nonempty one-line template containing "{run}"'
+    if defined $target_url && ( ref $target_url || !length $target_url
+      || $target_url =~ /[\x00-\x1f\x7f]/ || index($target_url, '{run}') < 0 );
+  return @rejections;
+}
+
+sub github_status_token {
+  my ( $class, $file ) = @_;
+
+  return unless defined $file && !ref $file && length $file;
+  my $token = eval { path($file)->slurp_raw };
+  return unless defined $token && $token =~ /\A[^\r\n\0]+\r?\n?\z/;
+  $token =~ s/\r?\n\z//;
+  return $token;
+}
+
+sub github_repository_valid {
+  my ( $class, $repository ) = @_;
+
+  return unless defined $repository && !ref $repository
+    && $repository =~ /\A([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\z/;
+  return $1 ne '.' && $1 ne '..' && $2 ne '.' && $2 ne '..' ? 1 : 0;
+}
+
+sub github_repository {
+  my ( $class, $repository, $clone_url ) = @_;
+
+  return $class->github_repository_valid($repository) ? $repository : undef
+    if defined $repository;
+  return unless defined $clone_url && !ref $clone_url;
+  my ( $owner, $name ) = $clone_url =~ m{\Ahttps?://github\.com(?::[0-9]+)?/([^/]+)/([^/]+)\z}i;
+  ( $owner, $name ) = $clone_url =~ m{\Assh://(?:[^/\@]+\@)?github\.com(?::[0-9]+)?/([^/]+)/([^/]+)\z}i
+    unless defined $owner;
+  ( $owner, $name ) = $clone_url =~ m{\A(?:[^/\@:]+\@)?github\.com:([^/]+)/([^/]+)\z}i
+    unless defined $owner;
+  return unless defined $owner;
+  $name =~ s/\.git\z//;
+  my $derived = $owner.'/'.$name;
+  return $class->github_repository_valid($derived) ? $derived : undef;
 }
 
 # Returns the decoded configuration, or nothing and the reason. The reason
@@ -281,11 +341,20 @@ whose first is an absolute path. C<phases> lists the phases, at least one,
 that see the handover directory under F</environment>. C<down_timeout> is
 the limit of C<down> in seconds, 900 without it.
 
+=item C<github_status>
+
+An object for a GitHub commit status of each local run. C<context> and
+C<token_file> are required. C<repository> may name C<owner/name>; without it
+the name is derived only from a C<github.com> clone URL. C<api_url> defaults
+to C<https://api.github.com> and may select a GitHub Enterprise HTTPS API.
+C<target_url> is an optional one-line template containing C<{run}>.
+
 =back
 
-C<jobs_dir>, C<docker_phases>, C<secret_phases> and C<environment> are
-settings of local mode only (L</local_repository_settings>): the executor of
-a worker is not told of them.
+C<jobs_dir>, C<docker_phases>, C<secret_phases>, C<environment> and
+C<github_status> are settings of local mode only
+(L</local_repository_settings>): the executor of a worker is not told of
+them.
 
 =head1 METHODS
 
@@ -365,6 +434,30 @@ Returns those of them that dispatcher mode refuses.
 =head2 environment_keys
 
 Returns the keys an C<environment> may have.
+
+=head2 github_status_keys
+
+Returns the keys a C<github_status> object may have.
+
+=head2 github_status_token
+
+  my $token = SimpiCI::Config->github_status_token($file);
+
+Reads and returns the one nonempty line of a token file, without its optional
+line end, or nothing if the file or its content cannot be used. The caller
+does not receive the reason, so no error text can repeat the path.
+
+=head2 github_repository
+
+  my $repository = SimpiCI::Config->github_repository($configured, $clone_url);
+
+Returns an explicit C<owner/name>, or derives it from an HTTP(S), SSH URL or
+SSH address whose host is exactly C<github.com>. Returns nothing for another
+host or a value that is not C<owner/name>.
+
+=head2 github_repository_valid
+
+True for an C<owner/name> that can be put into a GitHub status endpoint.
 
 =head2 jobs_dir_valid
 

@@ -1,4 +1,7 @@
 {{$NEXT}}
+  - Optionally post pending and final GitHub commit statuses for local runs, reread
+    the token per request for rotation, retry final posts up to three times, and keep
+    the token and status setting out of job environments and public reports.
   - Add simpici-relay for GitHub webhooks: raw-body HMAC validation and ordered
     routing send bounded UDP pokes to internal simpicid pollers; optional account
     Events polling is a best-effort fallback. The daemon's own Git polling

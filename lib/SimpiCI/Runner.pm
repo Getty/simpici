@@ -11,8 +11,11 @@ use SimpiCI::Store;
 use Carp qw( croak );
 use Fcntl qw( LOCK_EX LOCK_NB );
 use File::Which qw( which );
+use HTTP::Tiny;
 use IO::Select;
+use IO::Socket::SSL;
 use JSON::MaybeXS;
+use Net::SSLeay;
 use Path::Tiny qw( path );
 use POSIX qw( WNOHANG setpgid strftime );
 use Scalar::Util qw( blessed );
@@ -82,6 +85,14 @@ has environment => (
   predicate => 1,
 );
 
+# A local run may report its lifecycle to one GitHub commit-status context.
+# The token stays in its file and is read for each request.
+has github_status => (
+  is        => 'ro',
+  isa       => HashRef,
+  predicate => 1,
+);
+
 # The name of an environment and the job directory become parts of paths.
 # They are held to the rules of the configuration, and so is the rest of an
 # environment.
@@ -132,6 +143,10 @@ sub event_class { 'SimpiCI::Event' }
 
 # The class with the rules of the settings of a repository.
 sub config_class { 'SimpiCI::Config' }
+
+sub github_status_http_class { 'HTTP::Tiny' }
+
+sub github_status_retry_backoff { 0.1 }
 
 # How often a run that waits for its environment looks again.
 sub environment_wait { 0.2 }
@@ -195,6 +210,8 @@ sub _run {
   delete $report->{payload};
   delete $report->{clone_url};
   $self->_publish($report);
+  $self->_post_github_status($event, $run, $log, 'pending', 'run '.$run.' started', 1)
+    if $self->has_github_status;
 
   $workspace->mkpath;
   my $git = sub {
@@ -276,6 +293,7 @@ sub _run {
   my $stopped = $result->{stopped};
   unless (defined $stopped) {
     $self->_publish($report);
+    $self->_post_final_github_status($event, $report, $log) if $self->has_github_status;
     return { $report->%* };
   }
   my $reason = __PACKAGE__.' run '.$run.' stopped by signal '.$stopped."\n";
@@ -284,7 +302,75 @@ sub _run {
   eval { $log->append_utf8($reason); $self->_publish($report); 1 }
     or $failure = __PACKAGE__.' cannot report run '.$run.': '.$self->_reason($@);
   warn $failure."\n" if defined $failure;
+  $self->_post_final_github_status($event, $report, $log) if $self->has_github_status;
   return ( { $report->%* }, $failure );
+}
+
+sub _post_final_github_status {
+  my ( $self, $event, $report, $log ) = @_;
+
+  my %state = (
+    success   => 'success',
+    skipped   => 'success',
+    failed    => 'failure',
+    timed_out => 'error',
+    signalled => 'error',
+  );
+  my %description = (
+    success   => 'run '.$report->{run}.' succeeded',
+    skipped   => 'skipped',
+    failed    => 'run '.$report->{run}.' failed',
+    timed_out => 'run '.$report->{run}.' timed out',
+    signalled => 'run '.$report->{run}.' signalled',
+  );
+  return $self->_post_github_status($event, $report->{run}, $log,
+    $state{ $report->{state} }, $description{ $report->{state} }, 3);
+}
+
+sub _post_github_status {
+  my ( $self, $event, $run, $log, $state, $description, $attempts ) = @_;
+
+  my $setting = $self->github_status;
+  my $context = $setting->{context};
+  my $repository = $self->config_class->github_repository($setting->{repository}, $event->clone_url);
+  my $api_url = $setting->{api_url} // 'https://api.github.com';
+  $api_url =~ s{/+\z}{};
+  my $url = defined $repository
+    ? $api_url.'/repos/'.$repository.'/statuses/'.$event->commit : undef;
+  my $target_url = $setting->{target_url};
+  $target_url =~ s/\{run\}/$run/g if defined $target_url;
+  my $content = JSON::MaybeXS->new(canonical => 1)->encode({
+    state       => $state,
+    description => $description,
+    context     => $context,
+    defined $target_url ? ( target_url => $target_url ) : (),
+  });
+
+  for my $attempt (1 .. $attempts) {
+    my $token = $self->config_class->github_status_token($setting->{token_file});
+    my $response;
+    if (defined $token && defined $url) {
+      $response = eval {
+        $self->github_status_http_class->new(
+          timeout         => 10,
+          verify_SSL      => 1,
+          default_headers => {
+            accept         => 'application/vnd.github+json',
+            authorization  => 'Bearer '.$token,
+            'content-type' => 'application/json',
+          },
+        )->request('POST', $url, { content => $content });
+      };
+    }
+    my $status = ref $response eq 'HASH' && defined $response->{status}
+      && !ref $response->{status} && $response->{status} =~ /\A[0-9]{3}\z/
+      ? $response->{status} : 599;
+    return 1 if $status == 201;
+    eval { $log->append_utf8(__PACKAGE__.' GitHub status post failed: HTTP '.$status
+      .', context '.$context."\n"); 1 };
+    sleep $self->github_status_retry_backoff * $attempt if $attempt < $attempts;
+  }
+  return;
 }
 
 # The settings of the executor this runner was given, and only those.
@@ -1001,6 +1087,20 @@ stays for the next run. C<up> and C<down> should therefore be safe to run
 again, and C<down> safe to run for an environment that is partly up or not
 at all.
 
+=head2 GitHub commit status
+
+A runner with L</github_status> posts C<pending> after its initial running
+report, and a final status after the run and its optional environment down
+have ended. C<success> maps to C<success>, C<skipped> to C<success> with the
+description C<skipped>, C<failed> to C<failure>, and C<timed_out> and
+C<signalled> to C<error>.
+
+Each request reads the token file anew. Pending is attempted once; a final
+status is attempted up to three times with a short backoff. A failed request
+does not change the report and appends one line that names only its HTTP
+status and configured context, never the token, token file or response body.
+There is no durable status outbox.
+
 =head1 ATTRIBUTES
 
 =head2 store
@@ -1043,6 +1143,15 @@ default.
 What is brought up for each run, see L</Environments>. Held to
 L<SimpiCI::Config/repository_setting_rejections>; C<down_timeout> is
 required here, the daemon puts in its default.
+
+=head2 github_status
+
+  github_status => { context => 'ocp-lab', token_file => '/run/secrets/github-status',
+    repository => 'owner/project', target_url => 'https://ci.example/runs/{run}' }
+
+The local GitHub status setting validated by L<SimpiCI::App::Eventd>. The
+runner does not put it or its token into the executor environment. See
+L</GitHub commit status>.
 
 =head2 stop_requested
 

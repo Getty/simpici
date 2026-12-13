@@ -236,6 +236,8 @@ sub runner_settings {
       $environment->%{qw( name up down phases )},
       down_timeout => $environment->{down_timeout} // 900,
     } ) : (),
+    defined $repository->{github_status}
+      ? ( github_status => { $repository->{github_status}->%* } ) : (),
   );
 }
 
@@ -377,6 +379,10 @@ sub unknown_keys {
     push @unknown, map { $where.', environment: '.$_ }
       $class->_unknown($environment, $class->config_class->environment_keys)
       if ref $environment eq 'HASH';
+    my $github_status = $repository->{github_status};
+    push @unknown, map { $where.', github_status: '.$_ }
+      $class->_unknown($github_status, $class->config_class->github_status_keys)
+      if ref $github_status eq 'HASH';
     my $secrets = $repository->{secrets};
     next unless $dispatching && ref $secrets eq 'ARRAY';
     for my $position (0 .. $#$secrets) {
@@ -499,6 +505,14 @@ pass. Pokes are intentionally unauthenticated on the internal network: a
 forged one costs at most a rate-limited Git poll. Without C<poke_listen>, the
 daemon creates no socket and its scheduling behaviour is unchanged.
 
+=head2 GitHub commit status
+
+In local mode an entry may have C<github_status>, see
+L<SimpiCI::Config/REPOSITORY SETTINGS>. Its runner posts the start and final
+result of each run, see L<SimpiCI::Runner/GitHub commit status>. Dispatcher
+mode refuses the setting: status delivery there needs the dispatcher-owned
+outbox and is not part of this mode.
+
 =head2 Environments
 
 In local mode an entry of C<repositories> may name an C<environment>, see
@@ -578,10 +592,10 @@ one for another mistake of its entry: the C<?> stands for it, as for a name
 that is missing.
 
 The settings of an entry, C<jobs_dir>, C<interval>, C<timeout>,
-C<docker_phases>, C<secret_phases> and C<environment>, are held against
-L<SimpiCI::Config/repository_setting_rejections>. In dispatcher mode all
-but C<interval> and C<timeout> are refused, because the executor of a
-worker is not told of them:
+C<docker_phases>, C<secret_phases>, C<environment> and C<github_status>, are
+held against L<SimpiCI::Config/repository_setting_rejections>. In dispatcher
+mode all but C<interval> and C<timeout> are refused, because the executor of
+a worker is not told of them:
 
   SimpiCI::App::Eventd repository owner/project (repositories[0]): timeout must be a positive integer
   SimpiCI::App::Eventd repository owner/project (repositories[0]): environment phases must be a list of at least one of the phases prepare, build, test, package, publish, deploy
@@ -783,8 +797,8 @@ Class of the runner of each entry in local mode, L<SimpiCI::Runner>.
 
 The keys an entry of C<repositories> can have: C<name>, C<clone_url>,
 C<refs>, C<build_initial>, C<secrets> and
-L<SimpiCI::Config/repository_setting_names>. Any other gets a warning of
-L</unknown_keys>.
+L<SimpiCI::Config/repository_setting_names>, including C<github_status>. Any
+other gets a warning of L</unknown_keys>.
 
 =head2 store
 
@@ -854,9 +868,10 @@ words when C<simpici-dispatch> reads the file without the daemon.
   my @warnings = SimpiCI::App::Eventd->unknown_keys($config, $dispatching);
 
 Returns one line for every key of a decoded configuration that nothing
-reads: at its top, in an entry of C<repositories>, in the C<environment>
-of an entry and, if the second argument is true, in a grant. A key is named if it is a word, and is C<?>
-otherwise. The values are not looked at.
+reads: at its top, in an entry of C<repositories>, in the C<environment> or
+C<github_status> of an entry and, if the second argument is true, in a grant.
+A key is named if it is a word, and is C<?> otherwise. The values are not
+looked at.
 
 =head2 run
 
@@ -882,9 +897,9 @@ makes matching entries due. Without one it sleeps as before.
 
 Returns what an entry of C<repositories> sets for the runs of its runner, as
 arguments of L<SimpiCI::Runner/new>: C<jobs_dir>, C<docker_phases>,
-C<secret_phases> and C<environment>, each only if the entry has it, the
-environment with a C<down_timeout> of 900 if it has none. Its C<timeout> is
-not among them.
+C<secret_phases>, C<environment> and C<github_status>, each only if the entry
+has it, the environment with a C<down_timeout> of 900 if it has none. Its
+C<timeout> is not among them.
 
 =head2 take_down_stale_environments
 
