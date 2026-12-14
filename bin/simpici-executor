@@ -255,6 +255,9 @@ fi
 # directory; it never receives registry credentials or the Docker socket. Output
 # is merged into staging WITHOUT overwriting existing names, so the repository's
 # own jobs -- and then earlier providers -- always win a name collision.
+# A provider that fails fails the preparation with 1, whatever its own exit:
+# its 78 is no skip, which belongs to jobs, and its 127 is not the 127 of a
+# plan without jobs. Its own code is named on standard error.
 providers=()
 [[ -n "${SIMPICI_PROVIDERS:-}" ]] && read -r -a providers <<<"$SIMPICI_PROVIDERS"
 provider_index=0
@@ -263,6 +266,7 @@ for provider_image in "${providers[@]}"; do
   provider_out="$action_temp/provider.$provider_index"
   mkdir -p "$provider_out"
   printf 'SimpiCI: provider %s\n' "$provider_image" >&2
+  provider_rc=0
   docker run --rm --cidfile "$action_temp/provider.$provider_index.cid" \
     ${labels[@]+"${labels[@]}"} --workdir /workspace \
     -v "$workspace:/workspace:ro" -v "$event_host:/run/simpici/event.json:ro" \
@@ -273,7 +277,11 @@ for provider_image in "${providers[@]}"; do
     -e "CICD_REPOSITORY=$CICD_REPOSITORY" -e "CICD_REF=$CICD_REF" \
     -e "CICD_BRANCH=$CICD_BRANCH" -e "CICD_TAG=$CICD_TAG" \
     -e "CICD_COMMIT=$CICD_COMMIT" \
-    "$provider_image" /run/simpici/event.json
+    "$provider_image" /run/simpici/event.json || provider_rc=$?
+  (( provider_rc == 0 )) || {
+    printf 'SimpiCI: provider %s failed with exit %s\n' "$provider_image" "$provider_rc" >&2
+    exit 1
+  }
   cp -rpn "$provider_out/." "$staging/"
   provider_index=$((provider_index + 1))
 done

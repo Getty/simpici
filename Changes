@@ -1,4 +1,8 @@
 {{$NEXT}}
+  - A provider that exits with anything but 0 now ends the executor with exit 1
+    before any job starts, and standard error names the provider and its own
+    exit code. A provider exit 78 no longer makes the run look skipped, and 127
+    no longer looks like "no jobs": both fail the run.
   - Optionally post pending and final GitHub commit statuses for local runs, reread
     the token per request for rotation, retry final posts up to three times, and keep
     the token and status setting out of job environments and public reports.

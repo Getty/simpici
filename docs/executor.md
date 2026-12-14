@@ -258,11 +258,12 @@ has finished; this is not an immediate fail-fast abort.
 | Other job exit | Phase failed; later phases do not run |
 | All existing jobs skipped | Executor currently exits with `0`, not a distinct overall `skipped` status |
 | No jobs present | Executor exit `127`; at least one repository or provider job must exist |
+| Provider exits with anything but `0` | Executor exit `1` before any job starts, also for a provider exit `78` or `127`; standard error names the provider and its own exit code |
 | Job plan error | For example, exit `64` for invalid names or duplicate job IDs |
 | Host setting that cannot be used | Exit `64` before any provider runs, for one of `SIMPICI_JOBS_DIR`, `SIMPICI_DOCKER_PHASES`, `SIMPICI_SECRET_PHASES`, `SIMPICI_ENVIRONMENT_DIR`, `SIMPICI_ENVIRONMENT_PHASES` or `SIMPICI_INSTANCE` |
 | Event value with a line end or another control character | Executor exit `65` before any provider or job starts, see [The event file](#the-event-file) |
 
-Provider or host errors can produce other nonzero codes. The executor has no
+Host errors can produce other nonzero codes. The executor has no
 per-job timeout option of its own; the native runner limits the executor's
 runtime. On TERM and INT the executor kills and removes the containers it
 started, all of them in one `docker kill` and one `docker rm -f`, and exits
@@ -368,8 +369,11 @@ the original `.cicd` in the checkout.
 
 Digest pinning and organizational ownership are not enforced. A provider error
 causes preparation to fail, even with exit `78`; skip semantics apply only to
-jobs. Plan-only runs the providers because their results are needed to assemble
-the complete plan.
+jobs. The executor then ends with exit `1` before any job starts, whatever
+the provider's own exit code, which it names on standard error as
+`SimpiCI: provider <image> failed with exit <code>`; the native runner reports
+the run as `failed`. Plan-only runs the providers because their results are
+needed to assemble the complete plan.
 
 ## Limits of output, logs and reports
 
