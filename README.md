@@ -460,9 +460,10 @@ perl -Ilib bin/simpicid --config simpici.json
 
 More templates: [local mode](etc/simpici.example.json) and
 [dispatcher with secret grants](etc/simpici.dispatcher.example.json).
-The local template builds SimpiCI itself. Its container jobs also require an
-image target such as `CICD_IMAGE_REPOSITORY=simpici-local`; for a local test
-where publishing is not wanted, also set `CICD_PUBLISH_IMAGE=false`.
+The local template builds SimpiCI itself. Its image build job needs an
+image target such as `CICD_IMAGE_REPOSITORY=simpici-local` and skips itself
+without one; for a local test where publishing is not wanted, also set
+`CICD_PUBLISH_IMAGE=false`.
 This is a convention of those repository scripts, not a security boundary.
 
 ### Build one commit

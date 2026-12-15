@@ -1,4 +1,6 @@
 {{$NEXT}}
+  - The repository's own image build job skips itself (exit 78) without
+    CICD_IMAGE_REPOSITORY, so the test phase runs without an image target.
   - A workspace that is not the absolute path of a directory ends the executor
     with exit 64 before any provider runs.
   - HUP ends the executor with exit 129 after removing its containers, as TERM

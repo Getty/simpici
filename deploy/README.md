@@ -299,8 +299,9 @@ that is valid today. Important details:
 - Local polling remembers ref tips. Persistent tuple deduplication is only
   available with the queue in dispatcher mode.
 
-The template `etc/simpici.example.json` builds SimpiCI itself. Its own
-container jobs also need these non-secret values, for example:
+The template `etc/simpici.example.json` builds SimpiCI itself. Its image
+build job builds only with an image target and skips itself without one; to
+build the image locally, set these non-secret values, for example:
 
 ```sh
 CICD_IMAGE_REPOSITORY=simpici-local CICD_PUBLISH_IMAGE=false \
@@ -1792,9 +1793,10 @@ checkout step also needs a suitable Actions runtime environment.
 Pin versions to reviewed SHAs for controlled updates.
 
 `CICD_IMAGE_REPOSITORY` is needed for the relevant container jobs, but not for
-language-only tests. The project's own `.forgejo/workflows/ci.yml` does not
-currently set this build target and is therefore incomplete for the current
-SimpiCI-specific jobs. It is not a deployment quickstart to copy without
+language-only tests. The project's own `.forgejo/workflows/ci.yml` sets no
+build target: its image build job then skips itself (exit 78), the test phase
+runs the suite and the publish job skips as well, so that workflow tests
+SimpiCI but builds no image. It is not a deployment quickstart to copy without
 review. The generic Forgejo integration shown here has not been verified
 live against a real runner.
 
