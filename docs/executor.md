@@ -225,6 +225,19 @@ or direct run.
 - The format is `<image>+<phase>[.<job>].sh`. Job filenames do not support
   `@sha256:` digests or registry port numbers. Single-component names without
   a tag must be one of the aliases `linux`, `perl`, `node` or `python`.
+- The image expression is checked when the plan is made, also by
+  `SIMPICI_PLAN_ONLY=true`, not first by Docker when its job is to start.
+  No component may be empty (`SimpiCI: empty image component in <file>`),
+  and the resolved reference must be one Docker accepts: a registry host
+  (a first component with a `.`, or `localhost`) is followed by at least
+  one repository component; repository components are lowercase letters
+  and digits, joined by `.`, `_`, `__` or dashes; the tag begins with a
+  letter, digit or `_` and has at most 128 characters; the reference ahead
+  of the tag has at most 255. `Acme+app+1`, `ghcr.io+13`,
+  `localhost+1` or `perl+-5` end the plan with exit `64` and the line
+  `SimpiCI: invalid image reference <reference> in <file>`.
+- A job is a regular file. A symbolic link, directory, pipe or socket of a
+  job's name ends the plan with exit `64`.
 - A job filename is ASCII: letters `A`-`Z` and `a`-`z`, digits `0`-`9`, `_`, `.`,
   `+` and `-`, beginning with a letter, a digit or `_`, and without `..`.
   Any other name, such as `linux+test.ä.sh`, ends the plan with exit `64`.

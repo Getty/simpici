@@ -64,6 +64,23 @@ resolve_image() {
   fi
 }
 
+# True if a resolved image is a reference of the grammar docker parses it
+# by (distribution/reference), here always with registry host and tag: a
+# host of domain components, at least one path component of lowercase
+# letters and digits joined by ".", "_", "__" or dashes, a name of 255
+# characters at most and a tag of 128. What docker would refuse is refused
+# when the plan is made, not when its job is to start after earlier phases.
+image_reference_valid() {
+  local reference="$1" LC_ALL=C
+  local host_component='[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?'
+  local alphanumeric='[a-z0-9]+'
+  local path_component="$alphanumeric(([._]|__|-+)$alphanumeric)*"
+  local tag='[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}'
+  local pattern="^$host_component(\\.$host_component)*(/$path_component)+:$tag\$"
+  local name="${reference%:*}"
+  [[ "$reference" =~ $pattern ]] && (( ${#name} <= 255 ))
+}
+
 # The grammar of a job file is the ASCII grammar its character classes are
 # written as. In another locale than C a range such as a-z may also take in
 # letters beyond ASCII, and then the same commit would have other jobs on
@@ -73,6 +90,11 @@ parse_script() {
   basename="${script##*/}"
   [[ ! -L "$script" && "$basename" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.+-]*\.sh$ && "$basename" != *..* ]] || {
     printf 'SimpiCI: unsafe script name: %s\n' "$basename" >&2
+    return 64
+  }
+  # A directory, a pipe or a socket of that name is no job to start.
+  [[ -f "$script" ]] || {
+    printf 'SimpiCI: not a regular file: %s\n' "$basename" >&2
     return 64
   }
   stem="${basename%.sh}"
@@ -89,7 +111,17 @@ parse_script() {
   expression="${stem%+"$phase_job"}"
   job="${phase_job#*.}"
   [[ "$job" == "$phase_job" ]] && job="$expression"
+  # An empty component is part of no reference; one at the end would even
+  # vanish from the resolved reference unseen.
+  [[ "$expression" != *++* && "$expression" != *+ ]] || {
+    printf 'SimpiCI: empty image component in %s\n' "$basename" >&2
+    return 64
+  }
   image="$(resolve_image "$expression")"
+  image_reference_valid "$image" || {
+    printf 'SimpiCI: invalid image reference %s in %s\n' "$image" "$basename" >&2
+    return 64
+  }
   rank="$(phase_rank "$phase")"
   printf '%s\t%s\t%s\t%s\t%s\n' "$rank" "$phase" "$image" "$job" "$basename"
 }

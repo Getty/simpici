@@ -1,4 +1,12 @@
 {{$NEXT}}
+  - An image expression of a job file is checked when the plan is made, also
+    with SIMPICI_PLAN_ONLY=true: an empty component, or a resolved reference
+    Docker would refuse (a registry host without a repository, uppercase
+    repository components, an invalid tag, a name over 255 characters), ends
+    the plan with exit 64 instead of failing at the job's start after the
+    earlier phases.
+  - A directory, pipe or socket with a job's name ends the plan with exit 64
+    instead of being planned as a job.
   - The executor mounts only the Unix socket of the Docker daemon it talks
     to itself (DOCKER_HOST, else the active Docker context, else
     /var/run/docker.sock) into the phases of SIMPICI_DOCKER_PHASES. A tcp://,
