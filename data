@@ -1,0 +1,14 @@
+---
+class: standard
+created: 2026-12-15T05:25:24Z
+id: 50
+priority: high
+status: backlog
+tags:
+- relay
+- forgejo
+title: Relay rejects valid Forgejo deliveries (signature check)
+updated: 2026-12-15T05:25:24Z
+---
+
+Found by website-developer (webhost, 2026-12-16). simpici main c6e26f4, simpici-relay behind Traefik for Forgejo 15.0.7 webhooks (type forgejo, content json). Forgejo sends X-GitHub-Event: push, X-GitHub-Delivery and X-Hub-Signature-256: sha256=<hex>. Recomputing HMAC-SHA256 over the raw request body (7069 bytes, reassembled from a capture) with the secret file content minus its newline MATCHES the header, yet the relay logs rejected delivery and answers 401. A hand-signed ASCII-only push payload is accepted (202). Suspect: the body the relay hashes is not the raw bytes (decoded/re-encoded; the Forgejo payload contains non-ASCII, e.g. an author name with sharp s), or the body is cut by Content-Length vs characters (lib/SimpiCI/App/Relay.pm ~363-373). Repro: sign a payload containing UTF-8 non-ASCII with the relay secret and POST it. Until fixed, simpicid polls every 5 min.
