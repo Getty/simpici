@@ -1,0 +1,36 @@
+---
+claimed_at: 2026-12-15T00:49:44Z
+claimed_by: simpici
+class: standard
+completed: 2026-12-15T00:49:44Z
+created: 2026-10-21T04:27:06Z
+id: 31
+priority: medium
+started: 2026-12-15T00:37:40Z
+status: done
+tags:
+- test
+- gap
+- executor
+- grammar
+title: Die Aufloesung der Image-Grammatik wird nur ausserhalb von prove -lr t/ geprueft
+updated: 2026-12-15T00:49:44Z
+---
+
+Befund vom Hub (2026-10-21).
+
+**Was fehlt.** `resolve_image` in `bin/simpici-executor` (Zeile 40) bildet die Bild-Grammatik auf Registry-Pfade ab: die Aliasse `linux`, `perl`, `node`, `python` werden zu `docker.io/library/<alias>:latest`, `application+dingens+13` zu `docker.io/application/dingens:13`, `ghcr.io+application+dingens+13` zu `ghcr.io/application/dingens:13`. Diese Abbildung wird nur in `t/action-runner.sh` behauptet — dort steht der erwartete Plan mit den aufgelösten Adressen. `t/action-runner.sh` ist kein `.t`-File: `prove -lr t/` führt es nicht aus, nur der CI-Job `.cicd/perl+5.40+test.unit.sh` ruft es auf. In keinem `t/*.t` steht eine aufgelöste Image-Adresse (`grep -rn 'docker\.io\|ghcr\.io' t/*.t` liefert nichts). `t/80-executor.t` prüft Phasenreihenfolge, Secret-Scope, Provider-Vorrang und die Workspace-Montage, aber nicht die Auflösung.
+
+**Warum es jetzt zählt.** `prove -lr t/` ist der im Projekt dokumentierte Entwicklungskommando (CLAUDE.md, Skill `simpici-core`). Eine Änderung an `resolve_image` — ein verlorenes `docker.io/library/`, ein wanderndes Registry-Präfix, ein veränderter Alias-Zielpfad — lässt diese Suite grün. Die Auflösung ist genau der Teil des Vertrags, den ein Aufrufer sieht: `docs/executor.md` beschreibt sie im Abschnitt „Job files, images and phases", die Job-Grammatik `<image>+<phase>[.<job>].sh` ist im Skill und in `docs/cookbook.md` festgeschrieben.
+
+**Gewünscht.** Eine Prüfung, die im Perl-Testlauf läuft: entweder ein `t/86-image-grammar.t`, das den Executor im Plan-only-Modus (`SIMPICI_PLAN_ONLY=true`) mit Fixtures laufen lässt und die aufgelösten Image-Adressen behauptet, oder eine Umstellung von `t/action-runner.sh` in ein `.t` mit denselben Fixtures. Der CI-Job darf dabei unverändert bleiben.
+
+**Fertig, wenn** `grep -rn 'docker\.io' t/*.t` mindestens einen Treffer liefert und `prove -lr t/` bei einer geänderten Auflösung rot wird.
+
+2026-12-15 00:39 Started: new t/93-executor-images.t (t/80-89 taken, 90-92 transport; 93 is the next free number after the executor block) runs the executor plan-only and asserts exact plan lines for every image form docs/executor.md and README describe. Probe of current code: linux+12 resolves to docker.io/library/linux:12 (alias only applies without a tag; docs/README silent on alias+tag); localhost+a+1 resolves to registry localhost/a:1 (code branch, undocumented); the *:* registry branch in resolve_image is unreachable since ':' is refused by the filename grammar. Not asserted, not changed - for k38.
+
+2026-12-15 00:40 Done: t/93-executor-images.t (untracked, needs git add) asserts exact plan lines for the 4 aliases, official image + tag (perl+5.40, node+22, debian+12.7), user repo and multi-component Docker Hub paths, registry-host forms (ghcr.io, registry.example.org with deep path, explicit docker.io), a .job suffix, the 64 refusal of a tagless non-alias, and the 64 refusal of digest/port file names. Red under 6 single mutations of resolve_image (drop library/, linux alias target, registry prefix, path join, tag-required check, user-repo prefix), each reverted; git diff bin/ empty. Green: prove -lr t/93-executor-images.t, bash t/action-runner.sh. Also found (for the hub): skill simpici-core 'Test layout' (80-85 executor; image grammar only in t/action-runner.sh) is now stale - the skill source is this repo's .claude/skills/simpici-core.
+
+ready for review
+
+2026-12-15 00:49 Committed as 49636a8
