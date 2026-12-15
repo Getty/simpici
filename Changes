@@ -1,4 +1,7 @@
 {{$NEXT}}
+  - A job's last output line without a trailing newline now appears in the
+    tagged [phase/job] stream, and so in the native runner's run log and the
+    worker's report, not only in the job's log file.
   - A provider that exits with anything but 0 now ends the executor with exit 1
     before any job starts, and standard error names the provider and its own
     exit code. A provider exit 78 no longer makes the run look skipped, and 127

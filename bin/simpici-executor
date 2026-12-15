@@ -370,7 +370,8 @@ run_job() {
   # Jobs in a phase run concurrently, so their output would interleave into one
   # unreadable stream. Keep it fully live, but tag every line with the job it came
   # from (docker-compose style); tee keeps a raw copy so a failed job's tail can be
-  # shown in the run summary.
+  # shown in the run summary. A last line without a newline is tagged too and
+  # ends with one in the stream; the raw copy keeps it as the job wrote it.
   local logfile="$action_temp/log.$phase.$job"
   local start; start="$(date +%s)"
   local rc=0
@@ -378,7 +379,7 @@ run_job() {
     --workdir /workspace "${mounts[@]}" "${environment[@]}" \
     "$image" "/cicd/$basename" /run/simpici/event.json 2>&1 \
     | tee "$logfile" \
-    | while IFS= read -r line; do printf '[%s/%s] %s\n' "$phase" "$job" "$line"; done || rc=$?
+    | while IFS= read -r line || [[ -n "$line" ]]; do printf '[%s/%s] %s\n' "$phase" "$job" "$line"; done || rc=$?
   printf '%s\n' "$rc" >"$action_temp/rc.$phase.$job"
   printf '%s\n' "$(( $(date +%s) - start ))" >"$action_temp/dur.$phase.$job"
   return "$rc"
