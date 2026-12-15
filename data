@@ -1,0 +1,32 @@
+---
+claimed_at: 2026-12-15T00:19:37Z
+claimed_by: simpici
+class: standard
+completed: 2026-12-15T00:19:37Z
+created: 2026-12-05T04:30:56Z
+id: 36
+priority: medium
+started: 2026-12-15T00:04:55Z
+status: done
+tags:
+- executor
+- grammar
+- contract
+title: Dateinamen-Grammatik und Job-Reihenfolge hängen von der Locale ab
+updated: 2026-12-15T00:19:37Z
+---
+
+Befund aus der Bestandsaufnahme zu k33 (D3, D4 in `docs/superpowers/specs/2026-12-05-executor-contract-inventory.md`, nachgeprüft).
+
+- D3: `linux+test.ä.sh` wird unter `en_US.UTF-8`/`de_DE.UTF-8` angenommen, unter `C`/`C.UTF-8` abgelehnt (Regex, `bin/simpici-executor` um Zeile 70).
+- D4: Plan- und Startreihenfolge kommen aus `sort` und hängen damit ebenfalls von der Locale ab (um Zeile 235).
+
+Derselbe Commit verhält sich also je nach Host-Locale anders. Für einen Bun-Port (k33) muss das ohnehin entschieden werden: festlegen (z. B. ASCII-Grammatik, Byte-Sortierung), dokumentieren und testen. Grammatik ist Vertrag — Changes-Eintrag.
+
+2026-12-15 00:10 Decision (coordinator, not maintainer): the job-file grammar is the ASCII grammar its character classes are written as; plan and start order are byte order, both independent of the host locale. Checked docs/executor.md, docs/cookbook.md, README.md, skill simpici-core: none promises non-ASCII names, so no design conflict. Jobs never saw the host locale (docker run gets only explicit -e and the secret env-file); the fix is scoped and changes nothing jobs see. Red on a6a51c0 (t/89-executor-locale.t): under C all green; under de_DE.utf8 linux+test.ä.sh planned with exit 0, SIMPICI_JOBS_DIR=jobsä accepted (exit 127), plan order a_b ab . a B instead of B a a-c a_b ab, start order likewise. Fix: local LC_ALL=C in parse_script and in a new jobs_dir_valid helper, LC_ALL=C on sort/sort/uniq of the plan. docs/executor.md: ASCII grammar and byte order stated.
+
+2026-12-15 00:10 Also found (not fixed, outside names/phases/jobs/images): (1) [0-9] in UTF-8 locales also matches non-ASCII digits (٣, ²) - SIMPICI_INSTANCE, CICD_RUN_NUMBER and SIMPICI_CONCURRENCY checks accept them under en_US/de_DE.UTF-8; a non-ASCII SIMPICI_CONCURRENCY then breaks the arithmetic. (2) clone_url_without_credentials: [A-Za-z] scheme regex is locale-dependent too; under C a non-ASCII scheme such as ä://tok@host/x would not be stripped (under UTF-8 it is), so pinning it to C needs its own look at the credential rule. (3) The glob order of .cicd/*.sh still follows the locale; it only decides which of several bad names is reported first.
+
+ready for review: bin/simpici-executor, t/89-executor-locale.t (new), docs/executor.md. Green: prove -l t/89-executor-locale.t; prove -lr t/8*.t t/3*.t (18 files, 493 tests PASS); bash t/action-runner.sh exit 0 (also under LC_ALL=de_DE.utf8). Full suite is the reviewer's.
+
+2026-12-15 00:19 Committed as 3c157c9. Remaining locale findings moved to k43.
