@@ -1,0 +1,34 @@
+---
+claimed_at: 2026-12-14T23:51:51Z
+claimed_by: simpici
+class: standard
+completed: 2026-12-14T23:51:51Z
+created: 2026-12-05T04:30:46Z
+id: 34
+priority: high
+started: 2026-12-14T23:39:14Z
+status: done
+tags:
+- executor
+- provider
+- bug
+- contract
+title: Ein Provider mit Exit 78 lässt den Lauf als skipped enden statt als Fehler
+updated: 2026-12-15T05:07:23Z
+---
+
+Befund aus der Bestandsaufnahme zu k33 (D1 in `docs/superpowers/specs/2026-12-05-executor-contract-inventory.md`, nachgeprüft).
+
+**Was passiert.** Endet ein Provider mit 78, beendet `set -e` den Executor mit 78 (`bin/simpici-executor` um Zeile 210); der Runner (`lib/SimpiCI/Runner.pm` um Zeile 202) meldet den Lauf dann als `skipped`. Allgemein wird jeder Provider-Exit durchgereicht, 127 ist dann nicht von „keine Jobs“ zu unterscheiden.
+
+**Was gelten soll.** `docs/executor.md` (Provider contract): ein Providerfehler lässt die Vorbereitung scheitern, „even with exit 78“. Ein gescheiterter Provider darf nie als übersprungener Lauf erscheinen.
+
+**Fertig, wenn** ein Test in `prove -lr t/` einen Provider mit Exit 78 (und einen mit 127) laufen lässt und einen gescheiterten Lauf behauptet; Changes-Eintrag, weil sichtbar.
+
+2026-12-14 23:44 Fix: bin/simpici-executor ends with exit 1 when a provider exits non-zero (78, 127, 125, anything), before any job, and names the provider and its own code on stderr ('SimpiCI: provider <image> failed with exit <code>'). A TERM during the provider still ends with 143 (checked by hand). docs/executor.md: results-table row + provider-contract paragraph. New test t/87-executor-provider-exit.t (executor with provider exit 78/127/125/3 -> 1, no job; native Runner with 78/127 -> failed/1). Red before fix: executor passed 78/127/125/3 through, Runner reported skipped/78 and failed/127. Green: prove -lr t/8*.t t/3*.t t/7*.t (25 files, 713 tests) and bash t/action-runner.sh. NOTE: the shared checkout was write-guarded for this session, so the candidate lives in the linked worktree .claude/worktrees/k34-provider-exit (detached at 05347bd) and as a patch that applies cleanly to main; it must be carried into the shared tree before review/commit. Also found: Runner still maps executor exit 78 to skipped, now unreachable from the executor (jobs never yield 78, providers no longer do) - keep or drop is a design call for the maintainer; inventory D1 row in docs/superpowers/specs/2026-12-05-executor-contract-inventory.md still describes the old behaviour.
+
+ready for review: candidate in worktree .claude/worktrees/k34-provider-exit / patch, see last note
+
+2026-12-14 23:51 Committed as 11093b6
+
+2026-12-15 05:07 Entscheidung Getty (2026-12-15): die Abbildung von Executor-Exit 78 auf skipped im Runner wird entfernt — Karte k48.
