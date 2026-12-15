@@ -1,0 +1,33 @@
+---
+claimed_at: 2026-12-15T02:04:18Z
+claimed_by: simpici
+class: standard
+created: 2026-12-15T00:19:07Z
+id: 43
+priority: low
+started: 2026-12-15T01:55:08Z
+status: review
+tags:
+- executor
+- locale
+- bug
+title: 'Restliche Locale-Abhängigkeiten im Executor: Ziffernprüfungen, Clone-URL-Schema,
+  Glob-Reihenfolge'
+updated: 2026-12-15T02:04:18Z
+---
+
+Nebenbefunde aus k36 (die Dateinamen-Grammatik und die Plan-Reihenfolge sind dort auf ASCII/Byte-Reihenfolge festgelegt).
+
+1. In UTF-8-Locales trifft `[0-9]` auch Ziffern außerhalb von ASCII (z. B. `٣`, `²`). Die Prüfungen von `SIMPICI_INSTANCE`, `CICD_RUN_NUMBER` und `SIMPICI_CONCURRENCY` in `bin/simpici-executor` nehmen sie an; ein solches `SIMPICI_CONCURRENCY` bricht später die Arithmetik.
+2. Die Schema-Regex in `clone_url_without_credentials` hängt ebenfalls von der Locale ab. Sie einfach auf `C` zu stellen, würde bei einem exotischen Nicht-ASCII-Schema (`ä://tok@host/x`) das Entfernen der Zugangsdaten abschalten — erst die Credential-Regel klären, dann ändern.
+3. Die Glob-Reihenfolge von `.cicd/*.sh` folgt der Locale; sie entscheidet nur, welcher von mehreren ungültigen Namen zuerst gemeldet wird.
+
+**Fertig, wenn** ein Test unter einer UTF-8-Locale Nicht-ASCII-Ziffern in den drei Einstellungen mit Exit 64 ablehnt und die Credential-Bereinigung für Nicht-ASCII-Schemata behauptet ist.
+
+2026-12-15 02:01 Worker: (1) new ascii_match helper (local LC_ALL=C) for SIMPICI_INSTANCE, CICD_RUN_NUMBER, SIMPICI_CONCURRENCY. DECISION (mine, per brief 'exit 64'): any invalid SIMPICI_CONCURRENCY (0, 08, many, non-ASCII digits) now ends the executor with 64 before a provider runs, check moved into the settings block; before it fell back to 2 silently (documented). Contract change -> Changes entry, docs row updated, t/86 cases. Alternative if unwanted: keep the fallback to 2 with ascii_match. Other =~ ranges in the executor: lines image_reference_valid, parse_script, jobs_dir_valid, json_string already LC_ALL=C (k36); no others. (2) clone_url_without_credentials runs under local LC_ALL=C with scheme name [A-Za-z\x80-\xff][A-Za-z0-9+.\x80-\xff-]*: same ASCII set as before (UTF-8 ranges matched no extra ASCII, probed), every byte beyond ASCII counts as a letter -> strictly wider than both old C and old UTF-8; widening the scheme cannot lose the no-scheme branch (a name:// URL never matched it). Found on the way: under UTF-8 the old code did NOT strip https://tok@host/<0xff> (with_scheme failed on invalid UTF-8) - fixed and tested. (3) glob of .cicd/*.sh in a 4-line list_scripts() with local LC_ALL=C (no one-liner: a prefix assignment does not apply to an assignment, and LC_COLLATE alone loses to a caller's LC_ALL).
+
+2026-12-15 02:01 Also found (not in scope): SimpiCI::Event accepts 'ä://tok@h/x' as an SSH address (host 'ä') and shows it unchanged, while the executor now strips it in every locale (under UTF-8 it already did) - a native event with such a URL gets the 'carried credentials' line. Git itself reads it as scp-like host:path. For this board if wanted. Also: docs/superpowers/specs/2026-12-05-executor-contract-inventory.md V17 still says invalid SIMPICI_CONCURRENCY falls back to 2.
+
+ready for review: bin/simpici-executor, t/89 (red first on HEAD, green under C and de_DE.utf8), t/86 concurrency cases, docs/executor.md. prove -lr t/8*.t t/93 t/94 PASS (371), bash t/action-runner.sh exit 0. Full suite not run (reviewer).
+
+2026-12-15 02:04 Revised on coordinator's word: SIMPICI_CONCURRENCY keeps the documented fallback to 2 (ascii_match ... || concurrency=2, check stays early in the settings block, no exit 64); non-ASCII digits now fall back as well instead of breaking the shell arithmetic. Whether to refuse an invalid value is left to the maintainer. SIMPICI_INSTANCE/CICD_RUN_NUMBER keep exit 64. Docs row back to fallback wording + 'only ASCII digits count, in every locale'. t/86: 0/08/many run with exit 0, all jobs, no shell error; t/89: ٣/² same under C and UTF-8 (red on HEAD under UTF-8: Syntaxfehler on stderr). prove -lr t/8*.t PASS (362), bash t/action-runner.sh exit 0. The V17 inventory note from before no longer applies.
