@@ -1,0 +1,29 @@
+---
+claimed_at: 2026-12-15T01:54:45Z
+claimed_by: simpici
+class: standard
+completed: 2026-12-15T01:54:45Z
+created: 2026-12-15T01:27:25Z
+id: 46
+priority: low
+started: 2026-12-15T01:41:10Z
+status: done
+tags:
+- executor
+- docker
+- bug
+title: 'Executor: Workspace- oder RUNNER_TEMP-Pfad mit Doppelpunkt zerbricht die -v-Mounts'
+updated: 2026-12-15T01:54:45Z
+---
+
+Nebenbefund aus k39 (gleiche Klasse wie D18). Enthält der Pfad von `CICD_WORKSPACE` oder `RUNNER_TEMP` ein `:`, zerlegt `docker run -v host:container[:ro]` ihn falsch. Entweder solche Pfade vor den Providern mit Exit 64 ablehnen oder auf `--mount type=bind,source=…,target=…` umstellen.
+
+**Fertig, wenn** ein Test mit einem Pfad mit `:` das gewählte Verhalten behauptet.
+
+2026-12-15 01:46 Decision (coordinator): refuse rather than switch to --mount, whose CSV syntax has its own quoting problem with ',' and '"'. Every -v in the executor checked: host sides are the workspace, $action_temp and paths below it (event.json, cicd staging, provider.N, outputs/artifacts/<phase>/<job>, artifacts/<earlier>), SIMPICI_ENVIRONMENT_DIR and the Docker socket. Phase and job names cannot hold ':' (job file grammar ^[a-zA-Z0-9_][a-zA-Z0-9_.+-]*\.sh$), so $action_temp paths are covered by checking RUNNER_TEMP/TMPDIR. Secret files go via --env-file, not -v: docker takes that path whole, so no refusal (test asserts a secrets dir with ':' still works). Fix: RUNNER_TEMP (or TMPDIR without it) with ':' -> exit 64 before mktemp; workspace and SIMPICI_ENVIRONMENT_DIR with ':' -> exit 64 before any provider; stderr names the setting, never the path. Docker socket path with ':' -> no socket mount, same as a relative unix:// path since k39: the socket is derived from the daemon endpoint, not a SimpiCI setting, and every other unusable endpoint (tcp, ssh, relative, not a socket) already means no mount rather than 64.
+
+2026-12-15 01:46 Also found (not fixed, same class as k39): a relative RUNNER_TEMP or TMPDIR makes $action_temp relative, and every -v under it would reach docker as a volume name. Candidate card for this board: refuse a relative temp base with 64.
+
+ready for review: bin/simpici-executor refuse_colon for workspace, RUNNER_TEMP/TMPDIR, SIMPICI_ENVIRONMENT_DIR (exit 64, setting named); socket with ':' not mounted. Red then green in t/86 (new subtest 'a host path with ":"' + 2 socket cases); t/8*.t t/93 t/94 green (371 tests); bash t/action-runner.sh exit 0. docs/executor.md updated.
+
+2026-12-15 01:54 Committed as c6e26f4. Relative RUNNER_TEMP/TMPDIR filed separately.
