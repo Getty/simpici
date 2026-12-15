@@ -64,8 +64,12 @@ resolve_image() {
   fi
 }
 
+# The grammar of a job file is the ASCII grammar its character classes are
+# written as. In another locale than C a range such as a-z may also take in
+# letters beyond ASCII, and then the same commit would have other jobs on
+# another host.
 parse_script() {
-  local script="$1" basename stem phase_job phase job expression image rank
+  local script="$1" basename stem phase_job phase job expression image rank LC_ALL=C
   basename="${script##*/}"
   [[ ! -L "$script" && "$basename" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.+-]*\.sh$ && "$basename" != *..* ]] || {
     printf 'SimpiCI: unsafe script name: %s\n' "$basename" >&2
@@ -160,8 +164,12 @@ fi
 # before a provider runs, and named without its value. Unset, each has the
 # value that was fixed before it was a setting.
 jobs_dir="${SIMPICI_JOBS_DIR:-.cicd}"
-[[ "$jobs_dir" =~ ^[A-Za-z0-9_.-]+$ && "$jobs_dir" != -* && "$jobs_dir" != . \
-    && "$jobs_dir" != *..* ]] || {
+# ASCII, as the names of the jobs in it, in every locale.
+jobs_dir_valid() {
+  local LC_ALL=C
+  [[ "$1" =~ ^[A-Za-z0-9_.-]+$ && "$1" != -* && "$1" != . && "$1" != *..* ]]
+}
+jobs_dir_valid "$jobs_dir" || {
   printf 'SimpiCI: invalid SIMPICI_JOBS_DIR: one directory name of letters, digits, ".", "_" and "-", not beginning with "-" and without ".."\n' >&2
   exit 64
 }
@@ -296,8 +304,10 @@ shopt -u nullglob
 plan="$action_temp/plan"
 : >"$plan"
 for script in "${scripts[@]}"; do parse_script "$script" >>"$plan"; done
-sort -o "$plan" "$plan"
-duplicates="$(cut -f2,4 "$plan" | sort | uniq -d)"
+# In byte order, which is the order the jobs of a phase start in: the
+# collation of another locale than C would order them differently per host.
+LC_ALL=C sort -o "$plan" "$plan"
+duplicates="$(cut -f2,4 "$plan" | LC_ALL=C sort | LC_ALL=C uniq -d)"
 [[ -z "$duplicates" ]] || {
   printf 'SimpiCI: duplicate phase/job names:\n%s\n' "$duplicates" >&2
   exit 64

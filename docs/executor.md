@@ -46,7 +46,7 @@ preceding checkout step in hosted operation.
 | `SIMPICI_PROVIDERS` | Whitespace-separated OCI images that generate jobs; an empty value means no providers. |
 | `SIMPICI_PLAN_ONLY` | Exactly `true` displays the job plan without starting job containers. Providers still run beforehand. |
 | `SIMPICI_SECRETS_DIR` | Private directory with optional `<phase>.env` files; each is passed only to its own phase, and only in the phases `SIMPICI_SECRET_PHASES` names. |
-| `SIMPICI_JOBS_DIR` | Directory of the checkout the jobs come from; defaults to `.cicd`. One directory name of letters, digits, `.`, `_` and `-`, not beginning with `-`, not `.` and without `..`. When it is set, a symbolic link in its place is refused. |
+| `SIMPICI_JOBS_DIR` | Directory of the checkout the jobs come from; defaults to `.cicd`. One directory name of ASCII letters, digits, `.`, `_` and `-`, not beginning with `-`, not `.` and without `..`. When it is set, a symbolic link in its place is refused. |
 | `SIMPICI_DOCKER_PHASES` | Whitespace-separated phases in which an available Docker socket is mounted; defaults to `build publish`. Set and empty, no phase gets it. |
 | `SIMPICI_SECRET_PHASES` | Whitespace-separated phases that get their `<phase>.env` from `SIMPICI_SECRETS_DIR`; defaults to `publish deploy`. Set and empty, no phase gets one. The registry handoff stays with `publish` and `deploy` either way. |
 | `SIMPICI_ENVIRONMENT_DIR` | Absolute path of a host directory, not a symbolic link, that the jobs of `SIMPICI_ENVIRONMENT_PHASES` see read-only under `/environment`, with `CICD_ENVIRONMENT=/environment`. The native runner sets it to the handover directory of an environment, see [Operations](../deploy/README.md#a-dedicated-instance-for-a-test-environment). Unset or empty, nothing is mounted. |
@@ -225,6 +225,10 @@ or direct run.
 - The format is `<image>+<phase>[.<job>].sh`. Job filenames do not support
   `@sha256:` digests or registry port numbers. Single-component names without
   a tag must be one of the aliases `linux`, `perl`, `node` or `python`.
+- A job filename is ASCII: letters `A`-`Z` and `a`-`z`, digits `0`-`9`, `_`, `.`,
+  `+` and `-`, beginning with a letter, a digit or `_`, and without `..`.
+  Any other name, such as `linux+test.ä.sh`, ends the plan with exit `64`.
+  The grammar does not depend on the locale of the host.
 - Without `.job`, the image expression becomes the job name.
 - The phase and job name pair must be unique. The same job name may appear
   in different phases, but not twice in the same phase.
@@ -246,6 +250,11 @@ The socket and secret columns of this table are the defaults:
 phases. A socket mount depends on a suitable socket being available.
 Docker access effectively means control over the Docker host. The read-only
 workspace mount does not reliably limit these privileges.
+
+Within a phase, the jobs start in the order of the plan, which is byte
+order: by the resolved image, then by the job name, so `B` before `a` and
+`a-c` before `a_b`. The order does not depend on the locale of the host, and
+`SIMPICI_PLAN_ONLY=true` shows the plan in it.
 
 Within a phase, all jobs run under the concurrency limit. The decision about
 whether the next phase may begin is made only after the entire phase batch

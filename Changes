@@ -1,4 +1,9 @@
 {{$NEXT}}
+  - The job file grammar is ASCII in every locale: a name like
+    linux+test.ä.sh now ends the plan with exit 64 under a UTF-8 locale as
+    well, and so does a non-ASCII SIMPICI_JOBS_DIR. Within a phase jobs are
+    planned and started in byte order (B before a, a-c before a_b),
+    regardless of the host locale.
   - A job's last output line without a trailing newline now appears in the
     tagged [phase/job] stream, and so in the native runner's run log and the
     worker's report, not only in the job's log file.
