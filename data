@@ -1,0 +1,53 @@
+---
+claimed_at: 2026-12-15T01:28:11Z
+claimed_by: simpici
+class: standard
+completed: 2026-12-15T01:28:11Z
+created: 2026-12-05T04:31:11Z
+id: 39
+priority: low
+started: 2026-12-15T01:07:21Z
+status: done
+tags:
+- executor
+- docs
+- cleanup
+title: Kleinere Befunde aus der Executor-Bestandsaufnahme (D5, D6, D10–D18)
+updated: 2026-12-15T01:28:11Z
+---
+
+Sammelkarte aus der Bestandsaufnahme zu k33; Details je Punkt in `docs/superpowers/specs/2026-12-05-executor-contract-inventory.md`, Abschnitt (c).
+
+- D5: ohne Kontext wird die Clone-URL `/unknown.git`.
+- D6: `SIMPICI_PROVIDERS` wird nur bis zum ersten Zeilenende gelesen, die Doku sagt „whitespace-separated“.
+- D10: unerreichbarer `:`-Zweig in der Registry-Erkennung.
+- D11: `umask 077` doppelt.
+- D12: `docs/executor.md` sagt, `CICD_IMAGE_REPOSITORY` gehe „also to build jobs“ — er geht an jeden Job.
+- D13: Runner übergibt `CICD_EVENT_FILE` und `CICD_ROOT`, der Executor ignoriert beide.
+- D14: Executor nimmt Run-Nummer 0/führende Nullen an, der Runner sucht nur `[1-9][0-9]*`.
+- D15: keine Step-Summary bei 64/65/127 oder Signal.
+- D16: kein Trap für `HUP`.
+- D17: Provider-Images ungeprüft an `docker run` (Betreiberkonfiguration, nur Hinweis).
+- D18: Workspace ungeprüft (relativ → Volumename; fehlend → rootful Daemon legt ihn an).
+
+Je Punkt entscheiden: beheben, dokumentieren oder bewusst lassen. Behebungen im Executor gehen idealerweise in den Bun-Port (k33) bzw. vor ihn.
+
+2026-12-15 00:36 Nebenbefund aus k37: ein relativer Pfad in DOCKER_HOST=unix://… wird an -v als Docker-Volumename übergeben statt als Socket gemountet (gleiche Klasse wie D18).
+
+2026-12-15 01:17 Entscheidungstabelle k39 (Worker):
+- D5 behoben: ohne Server-URL oder ohne Repository bleibt CICD_CLONE_URL leer statt /<repo>.git; Hosted-Default (Server+Repo) unveraendert. Test t/84.
+- D6 behoben: SIMPICI_PROVIDERS per read -d '' ueber alle Zeilen; dieselbe Klasse in SIMPICI_DOCKER_PHASES/SECRET_PHASES/ENVIRONMENT_PHASES mitbehoben (gleicher Mechanismus, Doku sagt ueberall whitespace-separated; eine fuehrende Leerzeile machte SECRET_PHASES z. B. still leer). Test t/86 'lists over several lines'.
+- D10 behoben: unerreichbaren *:*-Zweig in resolve_image entfernt (kein Verhaltenswechsel, t/93 gruen).
+- D11 behoben: zweites umask 077 entfernt (das erste gilt fuer das ganze Skript).
+- D12 dokumentiert: CICD_IMAGE_REPOSITORY geht an jeden Job, leer wenn ungesetzt.
+- D13 bewusst gelassen + dokumentiert: t/30, t/36, t/40 nutzen CICD_EVENT_FILE/CICD_ROOT in ihren Ersatz-Executoren (k40 kam dazu); Runner-POD runner_script/jobs_dir sagt jetzt, dass bin/simpici-executor beide nicht liest und sie fuer ein Programm an seiner Stelle sind.
+- D14 behoben: mit SIMPICI_INSTANCE muss CICD_RUN_NUMBER ^[1-9][0-9]*$ sein (sonst 64). Composite Action setzt keine Instanz, GITHUB_RUN_NUMBER unberuehrt. Test t/82.
+- D15 gelassen (Feature), Ist-Verhalten in docs/executor.md (GITHUB_STEP_SUMMARY) dokumentiert; Folgekarte an Koordinator.
+- D16 behoben: HUP-Trap -> exit 129, danach taub fuer TERM/INT/HUP wie die anderen. Test t/83 (TERM und HUP).
+- D17 bewusst gelassen (Betreiberkonfiguration; Digest-Refs passen nicht zu image_reference_valid).
+- D18 behoben: Workspace nicht absolut oder kein Verzeichnis -> exit 64 vor jedem Provider, Meldung ohne Pfad. Test t/86.
+- k37-Nebenbefund behoben: unix://-Endpunkt nur mit absolutem Pfad wird gemountet, relativer -> kein Socket. Test t/86.
+
+2026-12-15 01:18 ready for review: D5, D6 (+ phase lists), D10, D11, D14, D16, D18 and the relative unix socket fixed in bin/simpici-executor with red-then-green tests in t/82, t/83, t/84, t/86; D12, D15 (current behaviour) and D13 (Runner POD) documented; D17 left. Green: prove -lr t/3*.t t/8*.t t/93 t/62 t/7*.t (29 files, 863 tests), bash t/action-runner.sh. Full suite is the reviewer's.
+
+2026-12-15 01:28 Committed as 5471a62. D15 left for the maintainer as k45; ':' in mount paths filed as k46.
