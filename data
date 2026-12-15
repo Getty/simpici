@@ -1,0 +1,29 @@
+---
+claimed_at: 2026-12-15T00:04:32Z
+claimed_by: simpici
+class: standard
+completed: 2026-12-15T00:04:32Z
+created: 2026-12-05T04:30:51Z
+id: 35
+priority: medium
+started: 2026-12-14T23:52:49Z
+status: done
+tags:
+- executor
+- output
+- bug
+title: Die letzte Jobzeile ohne Zeilenende fehlt im Lauf-Log und im Worker-Bericht
+updated: 2026-12-15T00:04:32Z
+---
+
+Befund aus der Bestandsaufnahme zu k33 (D2 in `docs/superpowers/specs/2026-12-05-executor-contract-inventory.md`, nachgeprüft).
+
+Schreibt ein Job als Letztes eine Zeile ohne Zeilenende, fehlt sie im getaggten `[phase/job]`-Strom (`bin/simpici-executor` um Zeile 306) und damit im Log des Runners und im Bericht des Workers; nur `log.<phase>.<job>` enthält sie. Gerade die letzte Zeile ist oft die Fehlermeldung.
+
+**Fertig, wenn** ein Test einen Job mit `printf 'x'` laufen lässt und die Zeile im getaggten Strom behauptet.
+
+2026-12-14 23:56 Fixed: tag loop in bin/simpici-executor reads 'while IFS= read -r line || [[ -n "$line" ]]', so an unterminated last line is tagged and ended with a newline in the stream; tee'd log.<phase>.<job> unchanged (byte-exact, asserted). New t/88-executor-last-line.t: red before (tagged stream + native run log missing 'last words'), green after. Green: prove -l t/8*.t t/3*.t t/7*.t (26 files, 715 tests), bash t/action-runner.sh rc 0. docs/executor.md does not describe the tagged stream, unchanged. Not touched: D2 row in the k33 inventory spec still lists the bug as open.
+
+ready for review
+
+2026-12-15 00:04 Committed as a6a51c0
