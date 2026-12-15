@@ -1,0 +1,17 @@
+---
+class: standard
+created: 2026-12-15T01:54:20Z
+id: 47
+priority: low
+status: backlog
+tags:
+- executor
+- docker
+- bug
+title: 'Executor: relatives RUNNER_TEMP/TMPDIR macht alle Mounts zu Volumenamen'
+updated: 2026-12-15T01:54:20Z
+---
+
+Nebenbefund aus k46 (gleiche Klasse wie D18/k39 für den Workspace). Ist `RUNNER_TEMP` (oder ohne es `TMPDIR`) ein relativer Pfad, wird das Temp-Verzeichnis des Laufs relativ, und jeder Mount darunter (Ausgaben, Artefakte, Ereignisdatei, Inputs) erreicht `docker run -v` als Volumename.
+
+**Fertig, wenn** ein relatives `RUNNER_TEMP`/`TMPDIR` den Executor vor jedem Provider mit Exit 64 beendet (Meldung nennt die Einstellung, nicht den Wert) oder auf einen absoluten Pfad aufgelöst wird — mit Test.
