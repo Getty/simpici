@@ -1,0 +1,19 @@
+---
+class: standard
+created: 2026-12-15T01:27:18Z
+id: 45
+priority: low
+status: backlog
+tags:
+- executor
+- output
+- decision
+title: 'Executor: Step-Summary auch bei frühem Ende (D15 aus k39)'
+updated: 2026-12-15T05:07:16Z
+---
+
+`GITHUB_STEP_SUMMARY` wird nur nach den Phasen geschrieben oder wenn eine scheitert. Endet der Executor früher, steht auf der Run-Seite des Hosts nichts: Exit 64 (Plan oder Einstellung), 65 (Ereigniswert), 127 (keine Jobs), 1 (gescheiterter Provider) oder TERM/INT/HUP.
+
+Zu entscheiden (Vertragsfrage für den Maintainer): welche Enden eine kurze Summary mit Grund und Exit-Code schreiben, welcher Text, und ob die Meldung Werte nennen darf. Das heutige Verhalten ist in `docs/executor.md` beim `GITHUB_STEP_SUMMARY` dokumentiert (k39).
+
+2026-12-15 05:07 Entscheidung Getty (2026-12-15, über den Hub): Ja. Die Step-Summary wird auch bei frühem Ende geschrieben (Exit 64, 65, 127, 1 vom Provider, Signal), als eine Zeile mit Exit-Code und Grund.
