@@ -1,0 +1,34 @@
+---
+claimed_at: 2026-12-15T01:06:59Z
+claimed_by: simpici
+class: standard
+completed: 2026-12-15T01:06:59Z
+created: 2026-12-05T04:31:06Z
+id: 38
+priority: medium
+started: 2026-12-15T00:50:04Z
+status: done
+tags:
+- executor
+- grammar
+- validation
+title: Image-Ausdrücke und Job-Dateien werden erst beim Start statt beim Planen geprüft
+updated: 2026-12-15T05:07:32Z
+---
+
+Befund aus der Bestandsaufnahme zu k33 (D8, D9 in `docs/superpowers/specs/2026-12-05-executor-contract-inventory.md`).
+
+- D8: Image-Ausdrücke werden nicht validiert: `a++b` → `docker.io/a/:b`, `ghcr.io+13` → `ghcr.io:13`, `localhost+1` → `localhost:1`, Großbuchstaben, ungültige Tags. Sie scheitern erst beim Start mit 125, nach den früheren Phasen; Plan-only zeigt sie als gültig.
+- D9: Ein Verzeichnis `.cicd/<image>+<phase>.sh` wird als Job geplant.
+
+Beides gehört in die Planung (Exit 64 wie bei anderen ungültigen Dateinamen). Berührt die Grammatik — Changes-Eintrag und Test; vgl. k31.
+
+2026-12-15 00:58 Coordinator decision (the coordinator's, not the maintainer's): the resolved reference must satisfy the Docker reference grammar (distribution/reference) - domain host or localhost followed by >=1 path component, lowercase path components joined by . _ __ or dashes, tag [A-Za-z0-9_][A-Za-z0-9_.-]{0,127}; validated in planning on the resolved reference, LC_ALL=C; non-regular job files refused with 64. Alias+tag meaning (linux+12 -> docker.io/library/linux:12) untouched; *:* branch (D10/k39) untouched.
+
+2026-12-15 00:58 Worker choices beyond the decision: (1) an empty expression component (a++b, and trailing a+b+ which read -a would silently drop, resolving to a valid-looking docker.io/library/a:b) is refused before resolution with 'SimpiCI: empty image component in <file>'; side effect: linux++test.sh now gets that line instead of 'image needs an alias or explicit tag: linux'. (2) the 255-char name limit of distribution/reference is enforced too. (3) a single dotted component with a tag (my.image+1 -> my.image:1) is refused (host without path) although Docker itself would read my.image:1 as a library image - follows the decision. Messages: 'SimpiCI: invalid image reference <ref> in <file>', 'SimpiCI: not a regular file: <file>'. Red first: t/93 subtests 4 and 6 failed on 49636a8 (exit 0 with plan; real run started prepare before failing); 7 single mutations of the fix each turn t/93 red.
+
+2026-12-15 00:58 ready for review. Changed: bin/simpici-executor (image_reference_valid, empty-component and regular-file checks in parse_script), t/93-executor-images.t (refusal subtest incl. run mode, allowed-separators subtest, regular-file subtest with directory and fifo), docs/executor.md (job files section). Green: prove -l t/93-executor-images.t t/8*.t t/3*.t (19 files, 500 tests), bash t/action-runner.sh exit 0. Also found: inventory D8/D9 status and skill simpici-core (image grammar, test layout) not updated - for the hub.
+
+2026-12-15 01:06 Committed as 9234065
+
+2026-12-15 05:07 Entscheidung Getty (2026-12-15): ein Alias gilt auch mit Tag (linux+12 → docker.io/library/debian:12) — Karte k49.
