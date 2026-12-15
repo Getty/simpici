@@ -1,0 +1,17 @@
+---
+class: standard
+created: 2026-12-15T05:06:57Z
+id: 48
+priority: medium
+status: backlog
+tags:
+- runner
+- contract
+- decision
+title: 'Runner: Abbildung von Executor-Exit 78 auf skipped entfernen'
+updated: 2026-12-15T05:06:57Z
+---
+
+Entscheidung Getty (2026-12-15, über den Hub): Seit k34 kann der Executor kein Exit 78 mehr liefern (Jobs mit 78 werden übersprungen, ein Provider mit 78 ergibt 1). `lib/SimpiCI/Runner.pm` bildet Executor-Exit 78 aber weiter auf den Zustand `skipped` ab — ein toter Pfad. Er wird entfernt: ein Executor-Exit 78 (etwa von einem fremden `runner_script`) ist dann ein gewöhnlicher Fehler.
+
+**Fertig, wenn** der Zweig weg ist, ein Test einen Executor-Ersatz mit Exit 78 laufen lässt und `failed` behauptet, Doku (docs/executor.md, Runner-POD, deploy/README falls erwähnt) und Changes angepasst sind.
