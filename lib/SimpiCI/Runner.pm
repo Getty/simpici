@@ -1117,10 +1117,18 @@ L</environment>. Defaults to 3600.
 The executor. Defaults to C<bin/simpici-executor> below the current
 directory, or else to the C<simpici-executor> found in C<PATH>.
 
+Besides what F<bin/simpici-executor> reads, the program is given
+C<CICD_EVENT_FILE>, the F<event.json> of the run in the store, and
+C<CICD_ROOT>, the job directory of the checkout. F<bin/simpici-executor>
+reads neither: it writes an event file of its own and gives its jobs the
+paths of their containers under these names. Both are there for a program
+in its place.
+
 =head2 jobs_dir
 
 The directory of the checkout the jobs come from, told to the executor as
-C<SIMPICI_JOBS_DIR> and in C<CICD_ROOT>. Without it the executor takes
+C<SIMPICI_JOBS_DIR>, and to a program in its place also in C<CICD_ROOT>, see
+L</runner_script>. Without it the executor takes
 F<.cicd>. Held to L<SimpiCI::Config/jobs_dir_valid>.
 
 =head2 docker_phases

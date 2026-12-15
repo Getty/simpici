@@ -11,7 +11,7 @@ cleanup_containers() {
   local cidfile
   # A second signal must not end this half way: a supervisor that ends the
   # run and the service manager that ends the supervisor may both send one.
-  trap '' TERM INT
+  trap '' TERM INT HUP
   local -a containers=()
   for cidfile in "$action_temp"/*.cid; do
     [[ -s "$cidfile" ]] || continue
@@ -26,8 +26,10 @@ cleanup_containers() {
 trap cleanup_containers EXIT
 # Deaf to a second signal from here on: the first one already ends the run,
 # and another must not cut the removal of its containers short.
-trap 'trap "" TERM INT; exit 143' TERM
-trap 'trap "" TERM INT; exit 130' INT
+# HUP, from a terminal or a hosted runner that goes away, ends it the same way.
+trap 'trap "" TERM INT HUP; exit 143' TERM
+trap 'trap "" TERM INT HUP; exit 130' INT
+trap 'trap "" TERM INT HUP; exit 129' HUP
 
 phase_rank() {
   case "$1" in
@@ -55,7 +57,7 @@ resolve_image() {
   unset 'parts[-1]'
   local repository
   repository="$(IFS=/; printf '%s' "${parts[*]}")"
-  if [[ "${parts[0]}" == *.* || "${parts[0]}" == *:* || "${parts[0]}" == localhost ]]; then
+  if [[ "${parts[0]}" == *.* || "${parts[0]}" == localhost ]]; then
     printf '%s:%s' "$repository" "$tag"
   elif (( ${#parts[@]} == 1 )); then
     printf 'docker.io/library/%s:%s' "$repository" "$tag"
@@ -131,8 +133,16 @@ source_name=github-actions
 export CICD_RUN_NUMBER="${CICD_RUN_NUMBER:-${GITHUB_RUN_NUMBER:-${FORGEJO_RUN_NUMBER:-0}}}"
 export CICD_SOURCE="${CICD_SOURCE:-$source_name}"
 export CICD_EVENT="${CICD_EVENT:-${GITHUB_EVENT_NAME:-${FORGEJO_EVENT_NAME:-push}}}"
-export CICD_REPOSITORY="${CICD_REPOSITORY:-${GITHUB_REPOSITORY:-${FORGEJO_REPOSITORY:-unknown}}}"
-export CICD_CLONE_URL="${CICD_CLONE_URL:-${GITHUB_SERVER_URL:-${FORGEJO_SERVER_URL:-}}/${CICD_REPOSITORY}.git}"
+export CICD_REPOSITORY="${CICD_REPOSITORY:-${GITHUB_REPOSITORY:-${FORGEJO_REPOSITORY:-}}}"
+# Made of server and repository only when both are given: without a server
+# it would be the absolute path "/<repository>.git" of no repository.
+clone_url_server="${GITHUB_SERVER_URL:-${FORGEJO_SERVER_URL:-}}"
+if [[ -z "${CICD_CLONE_URL:-}" && -n "$clone_url_server" && -n "$CICD_REPOSITORY" ]]; then
+  CICD_CLONE_URL="$clone_url_server/$CICD_REPOSITORY.git"
+fi
+export CICD_CLONE_URL="${CICD_CLONE_URL:-}"
+CICD_REPOSITORY="${CICD_REPOSITORY:-unknown}"
+unset clone_url_server
 # The clone URL is used for nothing here: it goes into the event file and the
 # environment of every job, and that is all. A native event has none that
 # SimpiCI::Event refuses. What a hosted or direct caller sets is not held
@@ -180,7 +190,9 @@ if [[ -n "${SIMPICI_INSTANCE:-}" ]]; then
     printf 'SimpiCI: invalid SIMPICI_INSTANCE\n' >&2
     exit 64
   }
-  [[ "$CICD_RUN_NUMBER" =~ ^[0-9]+$ ]] || {
+  # From 1 on, without leading zeros: the runner and the worker find the
+  # containers of a run only by a label of that form.
+  [[ "$CICD_RUN_NUMBER" =~ ^[1-9][0-9]*$ ]] || {
     printf 'SimpiCI: SIMPICI_INSTANCE needs a decimal CICD_RUN_NUMBER\n' >&2
     exit 64
   }
@@ -189,6 +201,14 @@ if [[ -n "${SIMPICI_INSTANCE:-}" ]]; then
     --label "simpici.run=$SIMPICI_INSTANCE.$CICD_RUN_NUMBER"
   )
 fi
+
+# The checkout is mounted into every container. A relative path would reach
+# docker run -v as the name of a volume, and a rootful daemon creates a
+# directory that is not there. Named by the setting, not by its value.
+[[ "$workspace" == /* && -d "$workspace" ]] || {
+  printf 'SimpiCI: the workspace must be the absolute path of a directory\n' >&2
+  exit 64
+}
 
 # What the entry point decides for this run beyond the event: where the jobs
 # are in the checkout and which phases get the Docker socket, the secret
@@ -210,12 +230,19 @@ if [[ -n "${SIMPICI_JOBS_DIR:-}" && -L "$workspace/$jobs_dir" ]]; then
   printf 'SimpiCI: SIMPICI_JOBS_DIR is a symbolic link\n' >&2
   exit 64
 fi
+# Each list is whitespace-separated, line ends included: without -d '' read
+# would stop at the first one and drop the rest unseen. With it, read ends
+# without status 0 at the end of its input, which is no error here.
 docker_phases=(build publish)
 secret_phases=(publish deploy)
 environment_phases=()
-[[ -n "${SIMPICI_DOCKER_PHASES+set}" ]] && read -r -a docker_phases <<<"$SIMPICI_DOCKER_PHASES"
-[[ -n "${SIMPICI_SECRET_PHASES+set}" ]] && read -r -a secret_phases <<<"$SIMPICI_SECRET_PHASES"
-read -r -a environment_phases <<<"${SIMPICI_ENVIRONMENT_PHASES:-}"
+if [[ -n "${SIMPICI_DOCKER_PHASES+set}" ]]; then
+  read -r -d '' -a docker_phases <<<"$SIMPICI_DOCKER_PHASES" || true
+fi
+if [[ -n "${SIMPICI_SECRET_PHASES+set}" ]]; then
+  read -r -d '' -a secret_phases <<<"$SIMPICI_SECRET_PHASES" || true
+fi
+read -r -d '' -a environment_phases <<<"${SIMPICI_ENVIRONMENT_PHASES:-}" || true
 check_phases() {
   local setting="$1" phase
   shift
@@ -275,7 +302,6 @@ for event_field in source:CICD_SOURCE event:CICD_EVENT repository:CICD_REPOSITOR
   }
   event_json+="${event_json:+,}"$'\n'"  \"${event_field%%:*}\": $json_encoded"
 done
-umask 077
 printf '{%s\n}\n' "$event_json" >"$event_host"
 unset event_json event_field event_variable json_encoded
 
@@ -299,7 +325,8 @@ fi
 # its 78 is no skip, which belongs to jobs, and its 127 is not the 127 of a
 # plan without jobs. Its own code is named on standard error.
 providers=()
-[[ -n "${SIMPICI_PROVIDERS:-}" ]] && read -r -a providers <<<"$SIMPICI_PROVIDERS"
+# Whitespace-separated as the phase lists above, line ends included.
+read -r -d '' -a providers <<<"${SIMPICI_PROVIDERS:-}" || true
 provider_index=0
 for provider_image in "${providers[@]}"; do
   [[ -n "$provider_image" ]] || continue
@@ -359,7 +386,9 @@ if (( ${#docker_phases[@]} > 0 )); then
     docker_endpoint="$(docker context inspect --format '{{.Endpoints.docker.Host}}' 2>/dev/null || true)"
     [[ -n "$docker_endpoint" ]] || docker_endpoint=unix:///var/run/docker.sock
   fi
-  [[ "$docker_endpoint" == unix://* ]] && docker_socket="${docker_endpoint#unix://}"
+  # Only an absolute path: a relative one would reach docker run -v as the
+  # name of a volume.
+  [[ "$docker_endpoint" == unix:///* ]] && docker_socket="${docker_endpoint#unix://}"
 fi
 
 run_job() {

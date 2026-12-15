@@ -204,6 +204,9 @@ subtest 'the socket of the daemon the executor talks to' => sub {
     [ 'no DOCKER_HOST, a context on ssh',
       { DOCKER_HOST => undef, TEST_CONTEXT_HOST => 'ssh://ci@build.example' }, 'no' ],
     [ 'no DOCKER_HOST and no context: the default socket', { DOCKER_HOST => undef }, $default ],
+    # A relative path would reach docker run -v as the name of a volume.
+    [ 'a unix DOCKER_HOST with a relative path',
+      { DOCKER_HOST => 'unix://'.path($socket)->relative('.'), TEST_CONTEXT_HOST => $other }, 'no' ],
   );
   for my $case (@cases) {
     my ( $label, $settings, $value ) = @$case;
@@ -214,6 +217,27 @@ subtest 'the socket of the daemon the executor talks to' => sub {
         : $value eq 'yes' ? 'its socket in build and publish alone'
         : 'the default socket in build and publish alone' );
   }
+};
+
+# Whitespace-separated means every whitespace, a line end as well: a value
+# written over several lines must not lose what follows its first line.
+subtest 'lists over several lines' => sub {
+  my $root = workspace();
+  my ( $status, $output, $trace ) = execute($root,
+    SIMPICI_PROVIDERS => "example.org/one\nexample.org/two",
+    SIMPICI_DOCKER_PHASES => "test\npackage", SIMPICI_SECRET_PHASES => "\nprepare\ntest\n",
+    SIMPICI_ENVIRONMENT_DIR => $root->child('environment')->stringify,
+    SIMPICI_ENVIRONMENT_PHASES => "build\n\tdeploy");
+  is $status, 0, 'the run succeeds' or diag $output;
+  is [ grep { $_ eq 'provider' } @$trace ], [ ('provider') x 2 ], 'both providers run';
+  is by_phase($trace), {
+    prepare => 'prepare/linux socket=no secrets=yes environment=no variable=no registry=no',
+    build   => 'build/linux socket=no secrets=no environment=yes variable=yes registry=no',
+    test    => 'test/linux socket=yes secrets=yes environment=no variable=no registry=no',
+    package => 'package/linux socket=yes secrets=no environment=no variable=no registry=no',
+    publish => 'publish/linux socket=no secrets=no environment=no variable=no registry=yes',
+    deploy  => 'deploy/linux socket=no secrets=no environment=yes variable=yes registry=yes',
+  }, 'and every phase of every list counts';
 };
 
 subtest 'values the executor cannot use' => sub {
@@ -236,6 +260,14 @@ subtest 'values the executor cannot use' => sub {
       SIMPICI_ENVIRONMENT_PHASES => 'test' }, qr/^SimpiCI: SIMPICI_ENVIRONMENT_DIR must be the absolute path of a directory$/ ],
     [ 'an environment directory without phases', { SIMPICI_ENVIRONMENT_DIR => $environment },
       qr/^SimpiCI: SIMPICI_ENVIRONMENT_DIR needs SIMPICI_ENVIRONMENT_PHASES$/ ],
+    # A relative workspace would reach docker run -v as the name of a volume,
+    # and a rootful daemon would create a workspace that is not there.
+    [ 'a relative workspace', { CICD_WORKSPACE => 'checkout-relative' },
+      qr/^SimpiCI: the workspace must be the absolute path of a directory$/, 'checkout-relative' ],
+    [ 'a workspace that is not there', { CICD_WORKSPACE => $root->child('checkout-gone')->stringify },
+      qr/^SimpiCI: the workspace must be the absolute path of a directory$/, 'checkout-gone' ],
+    [ 'a relative hosted workspace', { CICD_WORKSPACE => undef, GITHUB_WORKSPACE => 'checkout-relative' },
+      qr/^SimpiCI: the workspace must be the absolute path of a directory$/, 'checkout-relative' ],
   );
   for my $case (@cases) {
     my ( $label, $settings, $message, $value ) = @$case;

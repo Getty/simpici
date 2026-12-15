@@ -41,9 +41,9 @@ preceding checkout step in hosted operation.
 
 | Variable | Meaning |
 | --- | --- |
-| `CICD_WORKSPACE` | Absolute path to the existing target checkout; set explicitly for local invocations. |
+| `CICD_WORKSPACE` | Absolute path to the existing target checkout; set explicitly for local invocations. Unset, `GITHUB_WORKSPACE`, then `FORGEJO_WORKSPACE`, then the current directory. A workspace that is not the absolute path of an existing directory ends the executor with exit `64` before any provider runs, with a line that does not name the path: a relative path would reach Docker as the name of a volume, and a rootful daemon would create a missing directory. |
 | `SIMPICI_CONCURRENCY` | Maximum concurrent jobs per phase; defaults to `2`, `1` means serial execution. Invalid values and `0` currently fall back to `2`. |
-| `SIMPICI_PROVIDERS` | Whitespace-separated OCI images that generate jobs; an empty value means no providers. |
+| `SIMPICI_PROVIDERS` | Whitespace-separated OCI images that generate jobs; an empty value means no providers. As in every whitespace-separated list here, a line end separates as well. |
 | `SIMPICI_PLAN_ONLY` | Exactly `true` displays the job plan without starting job containers. Providers still run beforehand. |
 | `SIMPICI_SECRETS_DIR` | Private directory with optional `<phase>.env` files; each is passed only to its own phase, and only in the phases `SIMPICI_SECRET_PHASES` names. |
 | `SIMPICI_JOBS_DIR` | Directory of the checkout the jobs come from; defaults to `.cicd`. One directory name of ASCII letters, digits, `.`, `_` and `-`, not beginning with `-`, not `.` and without `..`. When it is set, a symbolic link in its place is refused. |
@@ -51,11 +51,11 @@ preceding checkout step in hosted operation.
 | `SIMPICI_SECRET_PHASES` | Whitespace-separated phases that get their `<phase>.env` from `SIMPICI_SECRETS_DIR`; defaults to `publish deploy`. Set and empty, no phase gets one. The registry handoff stays with `publish` and `deploy` either way. |
 | `SIMPICI_ENVIRONMENT_DIR` | Absolute path of a host directory, not a symbolic link, that the jobs of `SIMPICI_ENVIRONMENT_PHASES` see read-only under `/environment`, with `CICD_ENVIRONMENT=/environment`. The native runner sets it to the handover directory of an environment, see [Operations](../deploy/README.md#a-dedicated-instance-for-a-test-environment). Unset or empty, nothing is mounted. |
 | `SIMPICI_ENVIRONMENT_PHASES` | Whitespace-separated phases that see `SIMPICI_ENVIRONMENT_DIR`; required with it. |
-| `SIMPICI_INSTANCE` | Set by the native runner and the worker, not by hand: the 32 hexadecimal digits of their state root. With it, every container the executor starts is labelled, see [Containers of a run](#containers-of-a-run). Any other value ends the executor with exit `64`. |
-| `DOCKER_HOST` / Docker context | Selects the Docker endpoint: `DOCKER_HOST` if set, otherwise the endpoint of the active Docker context (`DOCKER_CONTEXT` or the current one), otherwise `unix:///var/run/docker.sock`. Only the socket of that endpoint is mounted, in build/publish or the phases of `SIMPICI_DOCKER_PHASES`, and only if it is a Unix socket that exists. A `tcp://`, `ssh://` or other non-Unix endpoint means no socket mount at all: a TCP/TLS or SSH daemon is not passed through to job containers, and the socket of another daemon on the host is never mounted in its place. |
+| `SIMPICI_INSTANCE` | Set by the native runner and the worker, not by hand: the 32 hexadecimal digits of their state root. With it, every container the executor starts is labelled, see [Containers of a run](#containers-of-a-run). Any other value ends the executor with exit `64`, and so does a `CICD_RUN_NUMBER` that is not a run number as the runner and the worker give one: from `1` on, without leading zeros. |
+| `DOCKER_HOST` / Docker context | Selects the Docker endpoint: `DOCKER_HOST` if set, otherwise the endpoint of the active Docker context (`DOCKER_CONTEXT` or the current one), otherwise `unix:///var/run/docker.sock`. Only the socket of that endpoint is mounted, in build/publish or the phases of `SIMPICI_DOCKER_PHASES`, and only if it is the absolute path of a Unix socket that exists; a relative `unix://` path mounts none, as it would reach Docker as the name of a volume. A `tcp://`, `ssh://` or other non-Unix endpoint means no socket mount at all: a TCP/TLS or SSH daemon is not passed through to job containers, and the socket of another daemon on the host is never mounted in its place. |
 | `RUNNER_TEMP` / `TMPDIR` | Base directory for temporary data; keep outside the checkout. Defaults to `/tmp` if neither is set. |
-| `GITHUB_STEP_SUMMARY` | Optional hosted path for a Markdown summary. |
-| `CICD_IMAGE_REPOSITORY` | Target image chosen by the entry point, for example `ghcr.io/acme/example`; also passed to build jobs. |
+| `GITHUB_STEP_SUMMARY` | Optional hosted path for a Markdown summary of the jobs. It is written when the phases are over or one of them failed; an executor that ends before, with `64`, `65`, `127`, a failed provider, a signal or `SIMPICI_PLAN_ONLY=true`, writes none. |
+| `CICD_IMAGE_REPOSITORY` | Target image chosen by the entry point, for example `ghcr.io/acme/example`; passed to every job, empty if unset. |
 
 `SIMPICI_JOBS_DIR`, `SIMPICI_DOCKER_PHASES`, `SIMPICI_SECRET_PHASES`,
 `SIMPICI_ENVIRONMENT_DIR` and `SIMPICI_ENVIRONMENT_PHASES` are checked
@@ -101,8 +101,8 @@ the temporary files of that run. See
 Job scripts should use these variables instead of hardcoding host paths.
 Unavailable context values may be empty in direct or hosted mode;
 the native event contract is stricter than the executor's event synthesis.
-Without context being set, `CICD_REF` and `CICD_COMMIT` are empty, the repository
-is `unknown`, the event is `push` and the run ID is `0`. Without Forgejo context,
+Without context being set, `CICD_REF`, `CICD_COMMIT` and `CICD_CLONE_URL` are
+empty, the repository is `unknown`, the event is `push` and the run ID is `0`. Without Forgejo context,
 the source falls back to `github-actions` even for local invocations.
 For traceable local runs, therefore, set at least `CICD_SOURCE=manual` and
 `CICD_COMMIT="$(git rev-parse HEAD)"` yourself.
@@ -165,7 +165,8 @@ can be:
   passes it on as it is, a user name such as `ssh://git@host/path` included.
 - **Hosted and direct runs.** The value is `CICD_CLONE_URL` of the caller's
   environment, or `<server URL>/<repository>.git` from `GITHUB_SERVER_URL`
-  or `FORGEJO_SERVER_URL` if the caller sets none. The executor does not
+  or `FORGEJO_SERVER_URL` if the caller sets none. Without a server URL or
+  a repository it is empty, not an absolute path. The executor does not
   hold it against the native rule: its form, its scheme and whether it names
   a repository at all are the responsibility of the workflow or of whoever
   calls the executor, and a job must not treat it as checked.
@@ -284,14 +285,14 @@ has finished; this is not an immediate fail-fast abort.
 | No jobs present | Executor exit `127`; at least one repository or provider job must exist |
 | Provider exits with anything but `0` | Executor exit `1` before any job starts, also for a provider exit `78` or `127`; standard error names the provider and its own exit code |
 | Job plan error | For example, exit `64` for invalid names or duplicate job IDs |
-| Host setting that cannot be used | Exit `64` before any provider runs, for one of `SIMPICI_JOBS_DIR`, `SIMPICI_DOCKER_PHASES`, `SIMPICI_SECRET_PHASES`, `SIMPICI_ENVIRONMENT_DIR`, `SIMPICI_ENVIRONMENT_PHASES` or `SIMPICI_INSTANCE` |
+| Host setting that cannot be used | Exit `64` before any provider runs, for the workspace or one of `SIMPICI_JOBS_DIR`, `SIMPICI_DOCKER_PHASES`, `SIMPICI_SECRET_PHASES`, `SIMPICI_ENVIRONMENT_DIR`, `SIMPICI_ENVIRONMENT_PHASES` or `SIMPICI_INSTANCE` |
 | Event value with a line end or another control character | Executor exit `65` before any provider or job starts, see [The event file](#the-event-file) |
 
 Host errors can produce other nonzero codes. The executor has no
 per-job timeout option of its own; the native runner limits the executor's
-runtime. On TERM and INT the executor kills and removes the containers it
-started, all of them in one `docker kill` and one `docker rm -f`, and exits
-with `143` or `130`. From the first signal on it ignores further ones. It
+runtime. On TERM, INT and HUP the executor kills and removes the containers
+it started, all of them in one `docker kill` and one `docker rm -f`, and
+exits with `143`, `130` or `129`. From the first signal on it ignores further ones. It
 knows a container from the `--cidfile` Docker writes for it, so a container
 that is still being created when the signal arrives can be missed; the
 native runner finds it by its label.
@@ -355,8 +356,8 @@ The native runner turns the way the executor ended into the state of the run:
 | Not over within `timeout` | `timed_out` | `124` |
 | Ended by a signal | `signalled`, with the number as `signal` | `128` plus the signal, such as `137` for `KILL` |
 
-A signal is never an exit code of `0`. The executor turns TERM and INT into
-the exits `143` and `130` itself, so `signalled` is what a signal it cannot
+A signal is never an exit code of `0`. The executor turns TERM, INT and HUP
+into the exits `143`, `130` and `129` itself, so `signalled` is what a signal it cannot
 handle leaves behind, such as the `KILL` of an out-of-memory killer. The same
 rule holds for the four git commands of the native checkout: one that a
 signal ends, or that exits with anything but `0`, ends the run with that

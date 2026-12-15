@@ -82,4 +82,17 @@ subtest 'an instance without a run number' => sub {
   is $started, [], 'before a container is started';
 };
 
+# The runner and the worker number their runs from 1 on, without leading
+# zeros, and find the containers of a run only by a label of that form. A
+# label with another number would never be found again.
+subtest 'an instance with a run number the supervisor does not give' => sub {
+  for my $run ('0', '007', '') {
+    my ( $status, $output, $started ) =
+      execute(workspace(), SIMPICI_INSTANCE => $instance, CICD_RUN_NUMBER => $run);
+    is $status, 64, 'is refused: "'.$run.'"';
+    like $output, qr/^SimpiCI: SIMPICI_INSTANCE needs a decimal CICD_RUN_NUMBER$/m, 'with a reason';
+    is $started, [], 'before a container is started';
+  }
+};
+
 done_testing;

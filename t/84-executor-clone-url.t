@@ -158,4 +158,19 @@ for my $clone_url (
   unlike $everything, qr/\Q$token\E/, 'so that the token reaches no job';
 }
 
+# Without a server URL there is nothing to make one of: the clone URL stays
+# empty, as the other values a caller does not give, and is not the
+# absolute path "/<repository>.git" of a repository that is not there.
+for my $case (
+  [ 'without any context', {} ],
+  [ 'with a repository but no server URL', { CICD_REPOSITORY => 'owner/project' } ],
+  [ 'with a hosted repository but no server URL', { GITHUB_REPOSITORY => 'owner/project' } ],
+  [ 'with a server URL but no repository', { GITHUB_SERVER_URL => 'https://forge.invalid' } ],
+) {
+  my ( $label, $environment ) = @$case;
+  my ( $status, $output, $in_environment, $in_event ) = execute(%$environment);
+  is [ $status, $in_environment, $in_event ], [ 0, [ '' ], '' ],
+    $label.' the clone URL is empty' or diag $output;
+}
+
 done_testing;

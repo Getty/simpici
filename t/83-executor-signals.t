@@ -47,7 +47,6 @@ esac
 SCRIPT
 $docker->chmod(0755);
 
-my $state = tempdir;
 local $ENV{PATH} = $root->child('bin').':'.$ENV{PATH};
 local $ENV{CICD_WORKSPACE} = "$root";
 local $ENV{RUNNER_TEMP} = $root->child('tmp')->stringify;
@@ -57,41 +56,55 @@ local $ENV{SIMPICI_CONCURRENCY} = 2;
 # DOCKER_HOST, the executor asks docker for its context, one call more than
 # the test expects.
 local $ENV{DOCKER_HOST} = 'unix://'.$root->child('docker.sock');
-local $ENV{TEST_STATE} = "$state";
 delete local $ENV{SIMPICI_INSTANCE};
 
-my $pid = fork;
-die 'fork failed' unless defined $pid;
-unless ($pid) {
-  # A group of its own, as the supervisor gives it: the jobs end with it.
-  setpgrp(0, 0);
-  open STDOUT, '>', $state->child('output')->stringify or exit 97;
-  open STDERR, '>&', \*STDOUT or exit 97;
-  exec 'bash', $executor or exit 98;
-}
+my @children;
 END {
   local $?;
-  kill 'KILL', -$pid if $pid && waitpid($pid, WNOHANG) == 0;
+  kill 'KILL', -$_ for grep { waitpid($_, WNOHANG) == 0 } @children;
 }
 
-my $running = $state->child('running');
-my $deadline = time + 30;
-sleep 0.05 until ( $running->exists && $running->lines_utf8 == 2 ) || time > $deadline;
-is [ sort $running->lines_utf8({ chomp => 1 }) ], [qw( one two )], 'two jobs run in their containers'
-  or diag $state->child('output')->slurp_utf8;
+# TERM and INT come from a supervisor, HUP from a terminal or a hosted runner
+# that goes away. Each ends the executor with an exit code of its own, 128
+# plus the signal, and never by the signal itself.
+for my $case ([ TERM => 143 ], [ HUP => 129 ]) {
+  my ( $signal, $exit ) = @$case;
+  subtest 'the executor told to end by '.$signal => sub {
+    my $state = tempdir;
+    local $ENV{TEST_STATE} = "$state";
+    my $pid = fork;
+    die 'fork failed' unless defined $pid;
+    unless ($pid) {
+      # A group of its own, as the supervisor gives it: the jobs end with it.
+      setpgrp(0, 0);
+      open STDOUT, '>', $state->child('output')->stringify or exit 97;
+      open STDERR, '>&', \*STDOUT or exit 97;
+      exec 'bash', $executor or exit 98;
+    }
+    push @children, $pid;
 
-kill 'TERM', $pid;
-sleep 0.3;
-kill 'TERM', $pid;
-$deadline = time + 30;
-my $ended;
-sleep 0.05 until ( $ended = waitpid($pid, WNOHANG) ) != 0 || time > $deadline;
-is [ $ended, $? >> 8, $? & 127 ], [ $pid, 143, 0 ],
-  'the executor ends with the exit code of a TERM, and by neither signal';
-is [ $state->child('calls')->lines_utf8({ chomp => 1 }) ], [
-  'kill container-of-one container-of-two',
-  'rm -f container-of-one container-of-two'
-], 'after it killed and removed both containers, the second signal notwithstanding';
-kill 'KILL', -$pid;
+    my $running = $state->child('running');
+    my $deadline = time + 30;
+    sleep 0.05 until ( $running->exists && $running->lines_utf8 == 2 ) || time > $deadline;
+    is [ sort $running->lines_utf8({ chomp => 1 }) ], [qw( one two )], 'two jobs run in their containers'
+      or diag $state->child('output')->slurp_utf8;
+
+    kill $signal, $pid;
+    sleep 0.3;
+    # The second signal is a TERM in either case, as from whoever ends the
+    # supervisor.
+    kill 'TERM', $pid;
+    $deadline = time + 30;
+    my $ended;
+    sleep 0.05 until ( $ended = waitpid($pid, WNOHANG) ) != 0 || time > $deadline;
+    is [ $ended, $? >> 8, $? & 127 ], [ $pid, $exit, 0 ],
+      'the executor ends with the exit code of a '.$signal.', and by neither signal';
+    is [ $state->child('calls')->lines_utf8({ chomp => 1 }) ], [
+      'kill container-of-one container-of-two',
+      'rm -f container-of-one container-of-two'
+    ], 'after it killed and removed both containers, the second signal notwithstanding';
+    kill 'KILL', -$pid;
+  };
+}
 
 done_testing;

@@ -1,4 +1,16 @@
 {{$NEXT}}
+  - A workspace that is not the absolute path of a directory ends the executor
+    with exit 64 before any provider runs.
+  - HUP ends the executor with exit 129 after removing its containers, as TERM
+    and INT do.
+  - SIMPICI_PROVIDERS and the SIMPICI_DOCKER_PHASES, SIMPICI_SECRET_PHASES and
+    SIMPICI_ENVIRONMENT_PHASES lists are read across line ends, not only up to
+    the first one.
+  - Without a server URL or repository, CICD_CLONE_URL is empty instead of
+    /<repository>.git.
+  - With SIMPICI_INSTANCE the run number must be 1 or more, without leading
+    zeros.
+  - A relative unix:// Docker endpoint mounts no socket.
   - An image expression of a job file is checked when the plan is made, also
     with SIMPICI_PLAN_ONLY=true: an empty component, or a resolved reference
     Docker would refuse (a registry host without a repository, uppercase
