@@ -1,0 +1,20 @@
+---
+class: standard
+created: 2026-12-15T05:07:06Z
+id: 49
+priority: medium
+status: backlog
+tags:
+- executor
+- grammar
+- contract
+- decision
+title: 'Image-Grammatik: ein Alias gilt auch mit Tag (linux+12 → debian:12)'
+updated: 2026-12-15T05:07:06Z
+---
+
+Entscheidung Getty (2026-12-15, über den Hub), Folge aus k31/k38: Ein Alias gilt auch mit Tag. `linux+12` wird zu `docker.io/library/debian:12` statt `docker.io/library/linux:12`; `perl`, `node`, `python` entsprechend (deren Ziel ist ohnehin gleichnamig — prüfen, dass sich dort nichts ändert).
+
+Vertragsänderung: `resolve_image` in `bin/simpici-executor`, `t/93-executor-images.t`, `t/action-runner.sh` falls betroffen, docs/executor.md (Abschnitt Job files, images and phases), README/cookbook, Changes-Eintrag.
+
+**Fertig, wenn** t/93 `linux+12` → `docker.io/library/debian:12` behauptet und die Doku sagt, was ein Alias mit Tag bedeutet.
