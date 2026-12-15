@@ -1,0 +1,16 @@
+---
+class: standard
+created: 2026-12-15T00:49:19Z
+id: 44
+priority: low
+status: backlog
+tags:
+- docs
+- skills
+title: 'Skill simpici-core: Testlayout nach k34–k37/k31 nachziehen'
+updated: 2026-12-15T00:49:19Z
+---
+
+Der Abschnitt „Test layout“ im repo-eigenen Skill `.claude/skills/simpici-core/SKILL.md` nennt die Executor-Tests als 80–85 und sagt, nur `t/action-runner.sh` prüfe die Image-Grammatik. Inzwischen gibt es t/86–t/89 (Host-Einstellungen, Provider-Exit, letzte Zeile, Locale) und t/93 (Image-Auflösung unter prove, k31).
+
+**Fertig, wenn** der Abschnitt die aktuellen Dateien nennt und keine Aussage mehr enthält, die Image-Auflösung laufe nur außerhalb von `prove -lr t/`.
