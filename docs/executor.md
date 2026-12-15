@@ -52,7 +52,7 @@ preceding checkout step in hosted operation.
 | `SIMPICI_ENVIRONMENT_DIR` | Absolute path of a host directory, not a symbolic link, that the jobs of `SIMPICI_ENVIRONMENT_PHASES` see read-only under `/environment`, with `CICD_ENVIRONMENT=/environment`. The native runner sets it to the handover directory of an environment, see [Operations](../deploy/README.md#a-dedicated-instance-for-a-test-environment). Unset or empty, nothing is mounted. |
 | `SIMPICI_ENVIRONMENT_PHASES` | Whitespace-separated phases that see `SIMPICI_ENVIRONMENT_DIR`; required with it. |
 | `SIMPICI_INSTANCE` | Set by the native runner and the worker, not by hand: the 32 hexadecimal digits of their state root. With it, every container the executor starts is labelled, see [Containers of a run](#containers-of-a-run). Any other value ends the executor with exit `64`. |
-| `DOCKER_HOST` / Docker context | Selects the Docker endpoint. A Unix socket can be mounted in build/publish, or the phases of `SIMPICI_DOCKER_PHASES`; a TCP/TLS daemon is not automatically passed through to job containers. |
+| `DOCKER_HOST` / Docker context | Selects the Docker endpoint: `DOCKER_HOST` if set, otherwise the endpoint of the active Docker context (`DOCKER_CONTEXT` or the current one), otherwise `unix:///var/run/docker.sock`. Only the socket of that endpoint is mounted, in build/publish or the phases of `SIMPICI_DOCKER_PHASES`, and only if it is a Unix socket that exists. A `tcp://`, `ssh://` or other non-Unix endpoint means no socket mount at all: a TCP/TLS or SSH daemon is not passed through to job containers, and the socket of another daemon on the host is never mounted in its place. |
 | `RUNNER_TEMP` / `TMPDIR` | Base directory for temporary data; keep outside the checkout. Defaults to `/tmp` if neither is set. |
 | `GITHUB_STEP_SUMMARY` | Optional hosted path for a Markdown summary. |
 | `CICD_IMAGE_REPOSITORY` | Target image chosen by the entry point, for example `ghcr.io/acme/example`; also passed to build jobs. |
@@ -247,7 +247,9 @@ or direct run.
 
 The socket and secret columns of this table are the defaults:
 `SIMPICI_DOCKER_PHASES` and `SIMPICI_SECRET_PHASES` move them to other
-phases. A socket mount depends on a suitable socket being available.
+phases. A socket mount depends on a suitable socket being available: the
+Unix socket of the daemon the executor itself talks to, see `DOCKER_HOST`
+under [Key host settings](#key-host-settings).
 Docker access effectively means control over the Docker host. The read-only
 workspace mount does not reliably limit these privileges.
 

@@ -24,15 +24,24 @@ sub workspace {
     $root->child('secrets/'.$phase.'.env')->spew_utf8('CICD_'.uc($phase)."_VALUE=1\n");
   }
   $root->child('environment/env')->spew_utf8("LAB_HOST=lab.example\n");
-  socket(my $socket, AF_UNIX, SOCK_STREAM, 0) or die 'socket: '.$!;
-  bind($socket, pack_sockaddr_un($root->child('docker.sock')->stringify)) or die 'bind: '.$!;
+  # The socket of the daemon the executor talks to, and the socket of another.
+  for my $name (qw( docker.sock other.sock )) {
+    socket(my $socket, AF_UNIX, SOCK_STREAM, 0) or die 'socket: '.$!;
+    bind($socket, pack_sockaddr_un($root->child($name)->stringify)) or die 'bind: '.$!;
+  }
   # What each container was started with, one line each: the provider as
-  # "provider", a job as phase/job with the socket, the secret file, the
-  # environment mount, CICD_ENVIRONMENT and the registry password.
+  # "provider", a job as phase/job with the socket (socket=yes for
+  # docker.sock, socket=other for any other), the secret file, the
+  # environment mount, CICD_ENVIRONMENT and the registry password. The
+  # endpoint of the active context is TEST_CONTEXT_HOST.
   my $docker = $root->child('bin/docker');
   $docker->spew_utf8(<<'SCRIPT');
 #!/usr/bin/env bash
 set -euo pipefail
+if [[ "${1:-}" == context && "${2:-}" == inspect ]]; then
+  printf '%s\n' "${TEST_CONTEXT_HOST:-}"
+  exit 0
+fi
 [[ "${1:-}" == run ]] || exit 0
 phase='' job='' socket=no secrets=no environment=no variable=no registry=no provider=no
 args=("$@")
@@ -45,7 +54,8 @@ for ((i = 0; i < ${#args[@]}; i++)); do
     CICD_REGISTRY_PASSWORD) registry=yes ;;
     --env-file) [[ "${args[i+1]}" == "$TEST_SECRETS"/*.env ]] && secrets=yes ;;
     -v) case "${args[i+1]}" in
-          *:/var/run/docker.sock) socket=yes ;;
+          "$TEST_SOCKET:/var/run/docker.sock") socket=yes ;;
+          *:/var/run/docker.sock) socket=other ;;
           "$TEST_ENVIRONMENT:/environment:ro") environment=yes ;;
           *:/environment*) environment=wrong ;;
         esac ;;
@@ -71,12 +81,15 @@ sub execute {
   local $ENV{SIMPICI_CONCURRENCY} = 1;
   local $ENV{SIMPICI_SECRETS_DIR} = $root->child('secrets')->stringify;
   local $ENV{DOCKER_HOST} = 'unix://'.$root->child('docker.sock');
+  local $ENV{TEST_SOCKET} = $root->child('docker.sock')->stringify;
   local $ENV{TEST_SECRETS} = $root->child('secrets')->stringify;
   local $ENV{TEST_ENVIRONMENT} = $root->child('environment')->stringify;
   local $ENV{TEST_TRACE} = $root->child('trace')->stringify;
   delete local @ENV{qw( SIMPICI_INSTANCE SIMPICI_JOBS_DIR SIMPICI_DOCKER_PHASES SIMPICI_SECRET_PHASES
     SIMPICI_ENVIRONMENT_DIR SIMPICI_ENVIRONMENT_PHASES )};
   local @ENV{ keys %environment } = values %environment;
+  # undef unsets a variable for the executor.
+  delete $ENV{$_} for grep { !defined $environment{$_} } keys %environment;
   my $output = qx{bash "$executor" 2>&1};
   my $status = $? >> 8;
   my $trace = $root->child('trace');
@@ -153,6 +166,54 @@ subtest 'phases of the socket, the secret file and the environment' => sub {
   ( $status, $output, $trace ) = execute($root, SIMPICI_ENVIRONMENT_PHASES => 'test');
   is $status, 0, 'phases without a directory' or diag $output;
   ok !( grep { /environment=yes|variable=yes/ } @$trace ), 'mount nothing';
+};
+
+# The socket a job gets is the one of the daemon the executor itself talks
+# to: DOCKER_HOST, else the endpoint of the active Docker context, else the
+# default socket. An endpoint that is not a Unix socket mounts none, and
+# never the socket of another daemon in its place.
+subtest 'the socket of the daemon the executor talks to' => sub {
+  my $root = workspace();
+  my $socket = $root->child('docker.sock')->stringify;
+  my $other = 'unix://'.$root->child('other.sock');
+  my %mounted = map { $_ => 1 } qw( build publish );
+  my $sockets = sub {
+    my ( $trace ) = @_;
+    my $phases = by_phase($trace);
+    return { map { $_ => ( $phases->{$_} // '' ) =~ /socket=(\w+)/ ? $1 : 'missing' } @phases };
+  };
+  my $expect = sub {
+    my ( $value ) = @_;
+    return { map { $_ => $mounted{$_} ? $value : 'no' } @phases };
+  };
+  my $default = -S '/var/run/docker.sock' ? 'other' : 'no';
+  note '/var/run/docker.sock on this host: '.( $default eq 'other' ? 'a socket' : 'none' );
+  my @cases = (
+    [ 'a unix DOCKER_HOST', { TEST_CONTEXT_HOST => $other }, 'yes' ],
+    [ 'a tcp DOCKER_HOST, with the context on another unix socket',
+      { DOCKER_HOST => 'tcp://127.0.0.1:2375', TEST_CONTEXT_HOST => $other }, 'no' ],
+    [ 'a tcp DOCKER_HOST, without a context',
+      { DOCKER_HOST => 'tcp://127.0.0.1:2375' }, 'no' ],
+    [ 'an ssh DOCKER_HOST', { DOCKER_HOST => 'ssh://ci@build.example' }, 'no' ],
+    [ 'a unix DOCKER_HOST that is no socket',
+      { DOCKER_HOST => 'unix://'.$root->child('secrets'), TEST_CONTEXT_HOST => $other }, 'no' ],
+    [ 'no DOCKER_HOST, a context on a unix socket',
+      { DOCKER_HOST => undef, TEST_CONTEXT_HOST => 'unix://'.$socket }, 'yes' ],
+    [ 'no DOCKER_HOST, a context on tcp',
+      { DOCKER_HOST => undef, TEST_CONTEXT_HOST => 'tcp://127.0.0.1:2375' }, 'no' ],
+    [ 'no DOCKER_HOST, a context on ssh',
+      { DOCKER_HOST => undef, TEST_CONTEXT_HOST => 'ssh://ci@build.example' }, 'no' ],
+    [ 'no DOCKER_HOST and no context: the default socket', { DOCKER_HOST => undef }, $default ],
+  );
+  for my $case (@cases) {
+    my ( $label, $settings, $value ) = @$case;
+    my ( $status, $output, $trace ) = execute($root, %$settings);
+    is $status, 0, $label.': the run succeeds' or diag $output;
+    is $sockets->($trace), $expect->($value),
+      $label.': '.( $value eq 'no' ? 'no phase gets a socket'
+        : $value eq 'yes' ? 'its socket in build and publish alone'
+        : 'the default socket in build and publish alone' );
+  }
 };
 
 subtest 'values the executor cannot use' => sub {

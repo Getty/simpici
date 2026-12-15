@@ -1,4 +1,9 @@
 {{$NEXT}}
+  - The executor mounts only the Unix socket of the Docker daemon it talks
+    to itself (DOCKER_HOST, else the active Docker context, else
+    /var/run/docker.sock) into the phases of SIMPICI_DOCKER_PHASES. A tcp://,
+    ssh:// or other non-Unix endpoint mounts no socket; the socket of another
+    daemon on the host is never mounted in its place.
   - The job file grammar is ASCII in every locale: a name like
     linux+test.ä.sh now ends the plan with exit 64 under a UTF-8 locale as
     well, and so does a non-ASCII SIMPICI_JOBS_DIR. Within a phase jobs are

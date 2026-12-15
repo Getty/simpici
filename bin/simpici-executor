@@ -314,6 +314,22 @@ duplicates="$(cut -f2,4 "$plan" | LC_ALL=C sort | LC_ALL=C uniq -d)"
 }
 if [[ "${SIMPICI_PLAN_ONLY:-false}" == true ]]; then cat "$plan"; exit 0; fi
 
+# The socket the phases of SIMPICI_DOCKER_PHASES may get is the one of the
+# daemon the executor itself talks to: DOCKER_HOST, else the endpoint of the
+# active Docker context, else the default socket. An endpoint that is no Unix
+# socket (tcp, ssh) has none to give, and the socket of another daemon on
+# this host is never mounted in its place.
+docker_socket=''
+if (( ${#docker_phases[@]} > 0 )); then
+  if [[ -n "${DOCKER_HOST:-}" ]]; then
+    docker_endpoint="$DOCKER_HOST"
+  else
+    docker_endpoint="$(docker context inspect --format '{{.Endpoints.docker.Host}}' 2>/dev/null || true)"
+    [[ -n "$docker_endpoint" ]] || docker_endpoint=unix:///var/run/docker.sock
+  fi
+  [[ "$docker_endpoint" == unix://* ]] && docker_socket="${docker_endpoint#unix://}"
+fi
+
 run_job() {
   local phase="$1" image="$2" job="$3" basename="$4"
   local output_host="$action_temp/outputs/$phase/$job"
@@ -357,15 +373,8 @@ run_job() {
     [[ -d "$action_temp/artifacts/$earlier" ]] || continue
     mounts+=( -v "$action_temp/artifacts/$earlier:/inputs/$earlier:ro" )
   done
-  local docker_socket=/var/run/docker.sock
-  if [[ "${DOCKER_HOST:-}" == unix://* ]]; then
-    docker_socket="${DOCKER_HOST#unix://}"
-  elif [[ ! -S "$docker_socket" ]]; then
-    local context_socket
-    context_socket="$(docker context inspect --format '{{.Endpoints.docker.Host}}' 2>/dev/null || true)"
-    [[ "$context_socket" == unix://* ]] && docker_socket="${context_socket#unix://}"
-  fi
-  if phase_listed "$phase" ${docker_phases[@]+"${docker_phases[@]}"} && [[ -S "$docker_socket" ]]; then
+  if [[ -n "$docker_socket" && -S "$docker_socket" ]] \
+      && phase_listed "$phase" ${docker_phases[@]+"${docker_phases[@]}"}; then
     mounts+=( -v "$docker_socket:/var/run/docker.sock" )
     environment+=( -e DOCKER_HOST=unix:///var/run/docker.sock )
   fi
