@@ -67,6 +67,13 @@ daemon `simpicid` sets them for the runs of a repository entry in local mode, se
 [Operations](../deploy/README.md#2-polling-on-one-machine); the
 distributed worker sets none of them.
 
+`docker run -v` splits a mount at every `:`, so a workspace, `RUNNER_TEMP`
+(or `TMPDIR` without it) or `SIMPICI_ENVIRONMENT_DIR` whose path contains
+one ends the executor with exit `64` before any provider runs and before the
+temporary directory is made, with a line that names the setting, not the
+path; a Docker socket path with `:` mounts no socket, and a secret file,
+passed with `--env-file`, may have one.
+
 The temporary working tree defaults to
 `${RUNNER_TEMP:-${TMPDIR:-/tmp}}/simpici.XXXXXXXX`. Output and artifacts are
 separated there by phase and job. A custom temporary directory inside the
@@ -285,7 +292,7 @@ has finished; this is not an immediate fail-fast abort.
 | No jobs present | Executor exit `127`; at least one repository or provider job must exist |
 | Provider exits with anything but `0` | Executor exit `1` before any job starts, also for a provider exit `78` or `127`; standard error names the provider and its own exit code |
 | Job plan error | For example, exit `64` for invalid names or duplicate job IDs |
-| Host setting that cannot be used | Exit `64` before any provider runs, for the workspace or one of `SIMPICI_JOBS_DIR`, `SIMPICI_DOCKER_PHASES`, `SIMPICI_SECRET_PHASES`, `SIMPICI_ENVIRONMENT_DIR`, `SIMPICI_ENVIRONMENT_PHASES` or `SIMPICI_INSTANCE` |
+| Host setting that cannot be used | Exit `64` before any provider runs, for the workspace, `RUNNER_TEMP`/`TMPDIR` with `:` in its path or one of `SIMPICI_JOBS_DIR`, `SIMPICI_DOCKER_PHASES`, `SIMPICI_SECRET_PHASES`, `SIMPICI_ENVIRONMENT_DIR`, `SIMPICI_ENVIRONMENT_PHASES` or `SIMPICI_INSTANCE` |
 | Event value with a line end or another control character | Executor exit `65` before any provider or job starts, see [The event file](#the-event-file) |
 
 Host errors can produce other nonzero codes. The executor has no

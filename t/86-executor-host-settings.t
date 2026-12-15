@@ -25,7 +25,7 @@ sub workspace {
   }
   $root->child('environment/env')->spew_utf8("LAB_HOST=lab.example\n");
   # The socket of the daemon the executor talks to, and the socket of another.
-  for my $name (qw( docker.sock other.sock )) {
+  for my $name (qw( docker.sock other.sock colon:docker.sock )) {
     socket(my $socket, AF_UNIX, SOCK_STREAM, 0) or die 'socket: '.$!;
     bind($socket, pack_sockaddr_un($root->child($name)->stringify)) or die 'bind: '.$!;
   }
@@ -207,6 +207,11 @@ subtest 'the socket of the daemon the executor talks to' => sub {
     # A relative path would reach docker run -v as the name of a volume.
     [ 'a unix DOCKER_HOST with a relative path',
       { DOCKER_HOST => 'unix://'.path($socket)->relative('.'), TEST_CONTEXT_HOST => $other }, 'no' ],
+    # docker run -v would split the path at its ":".
+    [ 'a unix DOCKER_HOST with ":" in its path',
+      { DOCKER_HOST => 'unix://'.$root->child('colon:docker.sock'), TEST_CONTEXT_HOST => $other }, 'no' ],
+    [ 'no DOCKER_HOST, a context on a unix socket with ":" in its path',
+      { DOCKER_HOST => undef, TEST_CONTEXT_HOST => 'unix://'.$root->child('colon:docker.sock') }, 'no' ],
   );
   for my $case (@cases) {
     my ( $label, $settings, $value ) = @$case;
@@ -276,6 +281,47 @@ subtest 'values the executor cannot use' => sub {
     like $output, $message, 'and says why';
     unlike $output, qr/\Q$value\E/, 'without the value' if defined $value;
   }
+};
+
+# docker run -v splits its argument at every ":": a host path with one would
+# be mounted from somewhere else, or be refused by docker only when its job
+# starts, after earlier phases. Such a path ends the executor before any
+# provider runs, before its temporary directory is made, and the line names
+# the setting, not the path.
+subtest 'a host path with ":"' => sub {
+  my $root = workspace();
+  my $colon = $root->child('host:lab');
+  $colon->child('.cicd')->mkpath;
+  $colon->child('.cicd/linux+test.sh')->spew_utf8("#!/bin/sh\nexit 0\n");
+  my $made = sub { [ grep { $_->basename =~ /\Asimpici\./ } $colon->children ] };
+  my $because = qr/contains ":", which docker run -v would split$/;
+  my @cases = (
+    [ 'a workspace', { CICD_WORKSPACE => "$colon" }, qr/^SimpiCI: the workspace $because/m ],
+    [ 'a hosted workspace', { CICD_WORKSPACE => undef, GITHUB_WORKSPACE => "$colon" },
+      qr/^SimpiCI: the workspace $because/m ],
+    [ 'RUNNER_TEMP', { RUNNER_TEMP => "$colon" }, qr/^SimpiCI: RUNNER_TEMP $because/m ],
+    [ 'TMPDIR without RUNNER_TEMP', { RUNNER_TEMP => undef, TMPDIR => "$colon" },
+      qr/^SimpiCI: TMPDIR $because/m ],
+    [ 'an environment directory', { SIMPICI_ENVIRONMENT_DIR => "$colon", SIMPICI_ENVIRONMENT_PHASES => 'test' },
+      qr/^SimpiCI: SIMPICI_ENVIRONMENT_DIR $because/m ],
+  );
+  for my $case (@cases) {
+    my ( $label, $settings, $message ) = @$case;
+    my ( $status, $output, $trace ) = execute($root, %$settings);
+    is [ $status, $trace ], [ 64, [] ], $label.' with ":" ends the executor with 64 before any provider';
+    like $output, $message, 'and names the setting';
+    unlike $output, qr/host:lab/, 'without the value';
+    is $made->(), [], 'and makes no temporary directory in it';
+  }
+
+  # A secret file is no -v mount but --env-file, whose path docker takes whole.
+  my $secrets = $root->child('secrets:lab');
+  $secrets->mkpath;
+  $secrets->child($_.'.env')->spew_utf8("CICD_VALUE=1\n") for @phases;
+  my ( $status, $output, $trace ) = execute($root, SIMPICI_SECRETS_DIR => "$secrets", TEST_SECRETS => "$secrets");
+  is $status, 0, 'a secrets directory with ":" is used' or diag $output;
+  is [ map { /secrets=(\w+)/ ? $1 : () } @{ $trace } ], [ qw( no no no no yes yes ) ],
+    'and publish and deploy get their secret file from it';
 };
 
 done_testing;

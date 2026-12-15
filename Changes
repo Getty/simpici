@@ -1,4 +1,8 @@
 {{$NEXT}}
+  - A workspace, RUNNER_TEMP (or TMPDIR without it) or SIMPICI_ENVIRONMENT_DIR
+    whose path contains ":" ends the executor with exit 64 before any
+    provider runs, as docker run -v would split it; a Docker socket path with
+    ":" mounts no socket.
   - The repository's own image build job skips itself (exit 78) without
     CICD_IMAGE_REPOSITORY, so the test phase runs without an image target.
   - A workspace that is not the absolute path of a directory ends the executor
