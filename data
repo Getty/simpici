@@ -1,0 +1,48 @@
+---
+claimed_at: 2026-12-15T01:40:49Z
+claimed_by: simpici
+class: standard
+completed: 2026-12-15T01:40:49Z
+created: 2026-10-21T04:27:01Z
+id: 30
+priority: high
+started: 2026-12-15T01:28:43Z
+status: done
+tags:
+- ci
+- forgejo
+- executor
+title: Die eigene Forgejo-CI bricht in der Build-Phase ab und erreicht die Test-Phase
+  nie
+updated: 2026-12-15T01:40:49Z
+---
+
+Befund vom Hub (2026-10-21).
+
+**Was fehlt.** Die eigene Forgejo-Workflow `.forgejo/workflows/ci.yml` ruft `uses: ./action` ohne ein `env:`-Block. Der Executor entdeckt dabei die drei eigenen Jobs des Repos; der Plan (nachgestellt mit `SIMPICI_PLAN_ONLY=true CICD_WORKSPACE=$PWD bash bin/simpici-executor`) lautet:
+
+```
+20	build	docker.io/library/docker:27	image	docker+27+build.image.sh
+30	test	docker.io/library/perl:5.40	unit	perl+5.40+test.unit.sh
+50	publish	docker.io/library/docker:27	image	docker+27+publish.image.sh
+```
+
+Der Build-Job braucht `CICD_IMAGE_REPOSITORY`. Ohne die Variable bricht er unter `set -eu` ab: `.cicd/docker+27+build.image.sh: 3: CICD_IMAGE_REPOSITORY: parameter not set` (Exit 1). Der Executor beendet sich nach der fehlgeschlagenen Phase (`SimpiCI: phase build failed; later phases will not start`, Exit 1) — die Test-Phase startet nie. Die Unit-Tests laufen in der Forgejo-CI also nie, und der Lauf endet rot.
+
+**Warum es jetzt zählt.** Die Forgejo-Workflow ist der einzige CI-Lauf, der das Repo gegen die eigene src.ci-Instanz fährt; gerade dort fällt der verifizierende Weg aus. `deploy/README.md` (Abschnitt „Forgejo Actions") benennt die Lücke bereits: „The project's own `.forgejo/workflows/ci.yml` does not currently set this build target and is therefore incomplete for the current SimpiCI-specific jobs."
+
+**Gewünscht.** Einer von zwei Wegen:
+- die Workflow setzt das Build-Ziel (`CICD_IMAGE_REPOSITORY`, im deploy/README-Beispiel `local/example`) und `CICD_PUBLISH_IMAGE: "false"`; oder
+- der Build-Job überspringt sich ohne Build-Ziel mit Exit 78 statt hart abzubrechen, damit die Test-Phase auch ohne Image-Build läuft.
+
+Der Publish-Job überspringt sich bereits so (Exit 78 ohne Credentials). Der Build-Job ist der einzige, der hart abbricht.
+
+**Fertig, wenn** ein Executor-Lauf ohne `CICD_IMAGE_REPOSITORY` die Test-Phase erreicht und dort die Tests laufen, oder die Forgejo-Workflow das Build-Ziel setzt und der Lauf auf der src.ci grün wird, und die Abbruchstelle im Executor durch einen Test abgedeckt ist.
+
+2026-12-15 01:30 Decision (coordinator): second route. The build job .cicd/docker+27+build.image.sh skips itself with exit 78 and a one-line stderr reason when CICD_IMAGE_REPOSITORY is unset or empty, so the test phase runs without an image build; .forgejo/workflows/ci.yml stays as it is. Note: via the executor the variable is always passed, empty when unset, so the real failure is 'test -n "$image"' (exit 1), not the ':?' message. Existing coverage of the stop point: t/80-executor.t ('failure prevents publish/deploy', FAIL_PHASE=test). Plan: new t/94 runs the executor against the repo's own three jobs with a stub docker that executes the docker:27 jobs with /bin/sh.
+
+2026-12-15 01:32 Done. Red first: new t/94-executor-own-jobs.t on the old build job: build/image -> failed (exit 1), 'phase build failed; later phases will not start', test never started. Fix: .cicd/docker+27+build.image.sh exits 78 with 'SimpiCI: no CICD_IMAGE_REPOSITORY; skipping image build' on stderr when the variable is unset or empty (the redundant 'test -n' guard went). t/94 also covers: with a target the job builds the lower-cased target at the commit; a failing build stops the later phases with the executor's message (stop point; t/80 'failure prevents publish/deploy' covers it generically). Docs: deploy/README section 6 and the etc/simpici.example.json passage, README local-template passage. Verified: prove -l t/8*.t t/93 t/94 green (370 tests), bash t/action-runner.sh rc 0, plan unchanged (build/image, test/unit, publish/image). Also found: the workflow stays green with no image build, so an entry point that forgets CICD_IMAGE_REPOSITORY now gets a skipped build instead of a red one; publish with CICD_PUBLISH_IMAGE=true and credentials but no target still fails on docker push. Not verified live on src.ci.
+
+ready for review
+
+2026-12-15 01:40 Committed as a775477. Not yet verified live on src.ci.
