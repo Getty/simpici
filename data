@@ -1,0 +1,31 @@
+---
+claimed_at: 2026-12-15T00:37:10Z
+claimed_by: simpici
+class: standard
+completed: 2026-12-15T00:37:10Z
+created: 2026-12-05T04:31:01Z
+id: 37
+priority: medium
+started: 2026-12-15T00:19:57Z
+status: done
+tags:
+- executor
+- docker
+- security
+title: Bei DOCKER_HOST=tcp:// wird der lokale Docker-Socket in Jobs gemountet
+updated: 2026-12-15T00:37:10Z
+---
+
+Befund aus der Bestandsaufnahme zu k33 (D7 in `docs/superpowers/specs/2026-12-05-executor-contract-inventory.md`, nur aus dem Code, nicht nachgeprüft).
+
+Ist `DOCKER_HOST` ein `tcp://`-Daemon und existiert zugleich ein lokaler `/var/run/docker.sock`, mountet der Executor (um Zeile 282–291) den lokalen Socket in `build`/`publish`-Jobs — also einen anderen Daemon als den, der den Job ausführt. Erst reproduzieren, dann entscheiden, welcher Socket (oder keiner) gemeint ist.
+
+2026-12-15 00:26 Decision (coordinator's, not the maintainer's): the socket mounted is only ever the Unix socket of the daemon the executor itself talks to - DOCKER_HOST, else the active context endpoint, else unix:///var/run/docker.sock. A non-unix endpoint (tcp, ssh, ...) mounts no socket; never another daemon's socket. Forwarding a remote daemon into jobs is out of scope.
+Reproduced red (t/86, new subtest 'the socket of the daemon the executor talks to', on a host with /var/run/docker.sock): tcp DOCKER_HOST + context on another unix socket -> build/publish got a foreign socket; tcp DOCKER_HOST alone -> /var/run/docker.sock mounted; ssh DOCKER_HOST -> same; no DOCKER_HOST + context unix socket -> /var/run/docker.sock instead of the context's; no DOCKER_HOST + context tcp/ssh -> /var/run/docker.sock mounted. 6 of 18 assertions red.
+Testability: the default path cannot be faked without root, so the test constructs the foreign daemon as a second socket in a tempdir that the stub docker names as the context endpoint; that case is red on every host (current code mounts either /var/run/docker.sock or the context socket). Cases needing the default path assert per host (-S /var/run/docker.sock), no test-only override added to the executor.
+Fix: endpoint resolved once per run, after the plan, only when SIMPICI_DOCKER_PHASES is non-empty; run_job mounts it only if unix:// and -S. docs/executor.md states the rule.
+Also found (not fixed): docs/superpowers/specs/2026-12-05-executor-contract-inventory.md V23/U25/D7 still describe the old selection; a relative unix:// path in DOCKER_HOST would be passed to -v as a named volume, not a socket (pre-existing).
+
+ready for review: bin/simpici-executor, docs/executor.md, t/86 (new subtest), t/83 (comment). Green: prove -l t/8*.t t/3*.t (494 tests), prove -l t/7*.t, bash t/action-runner.sh. Full suite is the reviewer's.
+
+2026-12-15 00:36 Committed as 6bad2e6
